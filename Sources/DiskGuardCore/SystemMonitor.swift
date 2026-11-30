@@ -10,6 +10,7 @@ public enum MainSectionTab: String, CaseIterable, Sendable, Identifiable {
     case memory
     case cpu
     case health
+    case startup
 
     public var id: String { rawValue }
 
@@ -19,6 +20,7 @@ public enum MainSectionTab: String, CaseIterable, Sendable, Identifiable {
         case .memory: return "运行内存"
         case .cpu: return "处理器 CPU"
         case .health: return "系统状态"
+        case .startup: return "启动项"
         }
     }
 
@@ -28,6 +30,7 @@ public enum MainSectionTab: String, CaseIterable, Sendable, Identifiable {
         case .memory: return "memorychip"
         case .cpu: return "cpu"
         case .health: return "heart.text.square"
+        case .startup: return "power.circle"
         }
     }
 }

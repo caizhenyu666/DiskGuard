@@ -41,6 +41,9 @@ struct MainView: View {
 
             case .health:
                 SystemHealthView(viewModel: viewModel)
+
+            case .startup:
+                StartupItemsView(viewModel: viewModel)
             }
 
             Divider()
@@ -56,8 +59,36 @@ struct MainView: View {
         .onAppear {
             appSetupOnAppear()
         }
+        .onChange(of: viewModel.activeSection) { _, newSection in
+            if newSection == .startup && viewModel.startupItems.isEmpty && !viewModel.isScanningStartup {
+                viewModel.refreshStartupItems()
+            }
+        }
         .onChange(of: viewModel.showMenuBarExtra) { _, newValue in
             AppDelegate.shared?.keepAliveInMenuBar = newValue
+        }
+        .alert(
+            viewModel.pendingStartupAction?.title ?? "",
+            isPresented: Binding(
+                get: { viewModel.pendingStartupAction != nil },
+                set: { if !$0 { viewModel.cancelPendingStartupAction() } }
+            ),
+            presenting: viewModel.pendingStartupAction
+        ) { action in
+            Button("取消", role: .cancel) {
+                viewModel.cancelPendingStartupAction()
+            }
+            if action.isDestructive {
+                Button(action.confirmButtonTitle, role: .destructive) {
+                    viewModel.confirmPendingStartupAction()
+                }
+            } else {
+                Button(action.confirmButtonTitle) {
+                    viewModel.confirmPendingStartupAction()
+                }
+            }
+        } message: { action in
+            Text(action.message)
         }
         .alert(
             viewModel.pendingProcessTermination?.title ?? "",
@@ -137,7 +168,7 @@ struct MainView: View {
 
             Spacer()
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(MainSectionTab.allCases) { tab in
                     sectionTabButton(tab)
                 }
@@ -219,6 +250,9 @@ struct MainView: View {
         if viewModel.items.isEmpty && !viewModel.isScanning {
             viewModel.startScan()
         }
+        if viewModel.activeSection == .startup && viewModel.startupItems.isEmpty && !viewModel.isScanningStartup {
+            viewModel.refreshStartupItems()
+        }
         viewModel.checkForUpdatesOnLaunchIfNeeded()
     }
 
@@ -234,13 +268,15 @@ struct MainView: View {
                 return String(format: "%.0f%%", viewModel.systemSnapshot.cpu.totalUsage * 100)
             case .health:
                 return viewModel.systemSnapshot.health.vpn.shortBadgeText
+            case .startup:
+                return viewModel.thirdPartyStartupCount > 0 ? "\(viewModel.thirdPartyStartupCount)" : nil
             }
         }()
 
         return Button {
             viewModel.activeSection = tab
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: tab.icon)
                     .font(.system(size: 11.5, weight: .medium))
                 Text(tab.title)
@@ -254,7 +290,7 @@ struct MainView: View {
                         .clipShape(Capsule())
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(isSelected ? Color.accentColor : Color.clear)
             .foregroundStyle(isSelected ? .white : .primary)

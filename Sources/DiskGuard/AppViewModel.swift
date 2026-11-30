@@ -99,6 +99,91 @@ public enum PendingProcessAction: Identifiable {
     }
 }
 
+public enum StartupFilterTab: String, CaseIterable, Identifiable {
+    case thirdParty
+    case running
+    case orphans
+    case loginItems
+    case protected
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .thirdParty: return "全部第三方"
+        case .running: return "正在运行"
+        case .orphans: return "卸载残余"
+        case .loginItems: return "应用登录项"
+        case .protected: return "系统保护项"
+        }
+    }
+}
+
+public enum PendingStartupAction: Identifiable {
+    case toggleAdmin(item: StartupItem, enable: Bool)
+    case trashPlist(item: StartupItem, requiresAdmin: Bool)
+    case removeLoginItem(item: StartupItem)
+
+    public var id: String {
+        switch self {
+        case .toggleAdmin(let item, let enable):
+            return "startup.toggle.\(item.id).\(enable)"
+        case .trashPlist(let item, _):
+            return "startup.trash.\(item.id)"
+        case .removeLoginItem(let item):
+            return "startup.login.\(item.id)"
+        }
+    }
+
+    public var confirmButtonTitle: String {
+        switch self {
+        case .toggleAdmin(_, let enable):
+            return enable ? "授权并启用" : "授权并禁用"
+        case .trashPlist(_, let requiresAdmin):
+            return requiresAdmin ? "授权并移入废纸篓" : "移入废纸篓"
+        case .removeLoginItem:
+            return "从登录项移除"
+        }
+    }
+
+    public var isDestructive: Bool {
+        switch self {
+        case .toggleAdmin(_, let enable):
+            return !enable
+        case .trashPlist, .removeLoginItem:
+            return true
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .toggleAdmin(let item, let enable):
+            return enable
+                ? "授权启用系统级启动项「\(item.displayName)」？"
+                : "授权禁用系统级启动项「\(item.displayName)」？"
+        case .trashPlist(let item, _):
+            return "将启动项配置「\(item.displayName)」移入废纸篓？"
+        case .removeLoginItem(let item):
+            return "从「登录时打开」移除「\(item.displayName)」？"
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case .toggleAdmin(let item, let enable):
+            let action = enable ? "启用并加载" : "禁用并停止"
+            let pidNote = item.runtime.pid.map { "当前正在运行（PID \($0)）。" } ?? "当前未运行。"
+            return "即将通过 macOS 管理员授权（密码或 Touch ID）\(action)系统级后台服务。\n\nLabel：\(item.label)\n路径：\(item.displayPath)\n状态：\(pidNote)\(enable ? "" : "\n\n配置文件会完整保留，你随时可以重新打开开关恢复。")"
+        case .trashPlist(let item, let requiresAdmin):
+            let pidNote = item.runtime.pid.map { "若正在运行（PID \($0)）将先停止服务，" } ?? ""
+            let adminNote = requiresAdmin ? "需要弹出 macOS 管理员授权（密码或 Touch ID）。" : "可在当前用户权限下直接完成。"
+            return "\(pidNote)随后将启动配置文件安全移入废纸篓（可在访达恢复），\(adminNote)\n\nLabel：\(item.label)\n路径：\(item.displayPath)"
+        case .removeLoginItem(let item):
+            return "将从 macOS「登录时打开」列表移除「\(item.displayName)」，不会删除应用程序本体（\(item.displayPath)）。"
+        }
+    }
+}
+
 public struct MonitorTelemetry: Sendable, Equatable {
     public var snapshot: SystemSnapshot
     public var cpuHistory: [Double] = []
@@ -221,6 +306,15 @@ public final class AppViewModel: ObservableObject {
         }
     }
     @Published public var launchAtLogin: Bool = false
+    @Published public var startupItems: [StartupItem] = []
+    @Published public var isScanningStartup: Bool = false
+    @Published public var startupScanDuration: TimeInterval?
+    @Published public var loginItemsAccess: LoginItemsAccessStatus = .available
+    @Published public var startupFilter: StartupFilterTab = .thirdParty
+    @Published public var startupSearchText: String = ""
+    @Published public var collapsedStartupGroups: Set<StartupGroupCategory> = [.systemProtected]
+    @Published public var pendingStartupAction: PendingStartupAction?
+    @Published public var mutatingStartupItemIDs: Set<String> = []
     @Published public var collapsedTiers: Set<RiskTier> = [] {
         didSet {
             guard !isInitializing else { return }
@@ -239,6 +333,8 @@ public final class AppViewModel: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var updateTask: Task<Void, Never>?
     private var monitorTask: Task<Void, Never>?
+    private var startupScanTask: Task<Void, Never>?
+    private var startupScanGeneration: UInt64 = 0
     private var hasAutoCheckedUpdate = false
     private var scanGeneration: UInt64 = 0
     private var streamedByID: [String: ScanItem] = [:]
@@ -833,15 +929,281 @@ public final class AppViewModel: ObservableObject {
                 try SMAppService.mainApp.unregister()
             }
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            syncSelfStartupItemState()
             appendLog(level: .info, message: launchAtLogin ? "已开启登录时自动启动。" : "已关闭登录时自动启动。")
         } catch {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            syncSelfStartupItemState()
             appendLog(
                 level: .warning,
                 message: "无法修改登录自启设置（请确认 DiskGuard.app 位于 /Applications 目录并已正确打包）：\(error.localizedDescription)"
             )
             isLogDrawerExpanded = true
         }
+    }
+
+    private func syncSelfStartupItemState() {
+        guard let idx = startupItems.firstIndex(where: { $0.kind == .appSelfLoginItem }) else { return }
+        startupItems[idx] = startupItems[idx].updating(isEnabled: launchAtLogin)
+    }
+
+    // MARK: - Startup Items Management
+
+    public var thirdPartyStartupCount: Int {
+        startupItems.filter(\.isThirdParty).count
+    }
+
+    public var runningThirdPartyStartupCount: Int {
+        startupItems.filter { $0.isThirdParty && $0.runtime.isRunning }.count
+    }
+
+    public var orphanStartupCount: Int {
+        startupItems.filter { $0.isThirdParty && $0.isOrphan }.count
+    }
+
+    public var protectedStartupCount: Int {
+        startupItems.filter(\.isProtected).count
+    }
+
+    public func count(for filter: StartupFilterTab) -> Int {
+        switch filter {
+        case .thirdParty:
+            return thirdPartyStartupCount
+        case .running:
+            return startupItems.filter { $0.isThirdParty && $0.runtime.isRunning }.count
+        case .orphans:
+            return orphanStartupCount
+        case .loginItems:
+            return startupItems.filter { $0.groupCategory == .loginItems }.count
+        case .protected:
+            return protectedStartupCount
+        }
+    }
+
+    public var visibleStartupGroups: [StartupGroupCategory] {
+        switch startupFilter {
+        case .thirdParty, .running, .orphans:
+            return StartupGroupCategory.allCases
+        case .loginItems:
+            return [.loginItems]
+        case .protected:
+            return [.systemProtected]
+        }
+    }
+
+    public func filteredStartupItems(for group: StartupGroupCategory) -> [StartupItem] {
+        let query = startupSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return startupItems.filter { item in
+            guard item.groupCategory == group else { return false }
+
+            switch startupFilter {
+            case .thirdParty:
+                if !query.isEmpty { break }
+            case .running:
+                if item.isProtected || !item.runtime.isRunning { return false }
+            case .orphans:
+                if item.isProtected || !item.isOrphan { return false }
+            case .loginItems:
+                if item.groupCategory != .loginItems { return false }
+            case .protected:
+                if !item.isProtected { return false }
+            }
+
+            guard !query.isEmpty else { return true }
+            return item.displayName.localizedCaseInsensitiveContains(query)
+                || item.label.localizedCaseInsensitiveContains(query)
+                || item.displayPath.localizedCaseInsensitiveContains(query)
+                || (item.executablePath?.localizedCaseInsensitiveContains(query) ?? false)
+        }
+    }
+
+    public func toggleStartupGroupCollapsed(_ group: StartupGroupCategory) {
+        if collapsedStartupGroups.contains(group) {
+            collapsedStartupGroups.remove(group)
+        } else {
+            collapsedStartupGroups.insert(group)
+        }
+    }
+
+    public func refreshStartupItems(forceProcessSample: Bool = false) {
+        startupScanTask?.cancel()
+        startupScanGeneration &+= 1
+        let generation = startupScanGeneration
+        isScanningStartup = true
+
+        let sampler = systemSampler
+        let existingProcesses = systemSnapshot.processes
+        let needSample = forceProcessSample || existingProcesses.isEmpty
+        let selfEnabled = (SMAppService.mainApp.status == .enabled)
+        self.launchAtLogin = selfEnabled
+
+        startupScanTask = Task {
+            let processes: [ProcessEntry]
+            if needSample {
+                let sampled = await DiskScanner.runOnIOQueue {
+                    sampler.sample(includeTopProcesses: true, topLimit: 8)
+                }
+                processes = sampled.processes
+            } else {
+                processes = existingProcesses
+            }
+
+            if Task.isCancelled { return }
+
+            let result = await DiskScanner.runOnIOQueue {
+                let scanner = StartupItemScanner()
+                return scanner.scanAll(
+                    runningProcesses: processes,
+                    selfLaunchAtLoginEnabled: selfEnabled,
+                    includeLegacyLoginItems: true
+                )
+            }
+
+            if Task.isCancelled || self.startupScanGeneration != generation { return }
+
+            self.startupItems = result.items
+            self.loginItemsAccess = result.loginItemsAccess
+            self.startupScanDuration = result.durationSeconds
+            self.isScanningStartup = false
+            self.appendLog(
+                level: .info,
+                message: String(
+                    format: "启动项扫描完成（%.2f 秒）：发现 %d 项第三方启动项（%d 项正在后台运行），%d 项系统核心服务受保护。",
+                    result.durationSeconds,
+                    self.thirdPartyStartupCount,
+                    self.runningThirdPartyStartupCount,
+                    self.protectedStartupCount
+                )
+            )
+        }
+    }
+
+    public func toggleStartupItem(_ item: StartupItem, enable: Bool) {
+        guard !item.isProtected else {
+            appendLog(level: .warning, message: "「\(item.displayName)」属于受保护的必要启动项，禁止修改。")
+            return
+        }
+        if item.kind == .appSelfLoginItem {
+            setLaunchAtLogin(enable)
+            return
+        }
+        guard item.canToggle else { return }
+        if item.requiresAdminForToggle {
+            pendingStartupAction = .toggleAdmin(item: item, enable: enable)
+            return
+        }
+        executeToggleStartupItem(item, enable: enable)
+    }
+
+    public func requestTrashStartupItem(_ item: StartupItem) {
+        guard !item.isProtected, item.canTrash else {
+            appendLog(level: .warning, message: "「\(item.displayName)」受保护或不支持移入废纸篓。")
+            return
+        }
+        pendingStartupAction = .trashPlist(item: item, requiresAdmin: item.requiresAdminForTrash)
+    }
+
+    public func requestRemoveLoginItem(_ item: StartupItem) {
+        guard !item.isProtected, item.canRemoveLoginItem else { return }
+        pendingStartupAction = .removeLoginItem(item: item)
+    }
+
+    public func cancelPendingStartupAction() {
+        pendingStartupAction = nil
+    }
+
+    public func confirmPendingStartupAction() {
+        guard let action = pendingStartupAction else { return }
+        pendingStartupAction = nil
+        switch action {
+        case .toggleAdmin(let item, let enable):
+            executeToggleStartupItem(item, enable: enable)
+        case .trashPlist(let item, _):
+            executeTrashStartupItem(item)
+        case .removeLoginItem(let item):
+            executeRemoveLoginItem(item)
+        }
+    }
+
+    private func executeToggleStartupItem(_ item: StartupItem, enable: Bool) {
+        mutatingStartupItemIDs.insert(item.id)
+        Task {
+            let outcome = await DiskScanner.runOnIOQueue {
+                StartupItemController().setEnabled(enable, item: item)
+            }
+            self.mutatingStartupItemIDs.remove(item.id)
+            self.handleStartupMutationOutcome(outcome)
+        }
+    }
+
+    private func executeTrashStartupItem(_ item: StartupItem) {
+        mutatingStartupItemIDs.insert(item.id)
+        Task {
+            let outcome = await DiskScanner.runOnIOQueue {
+                StartupItemController().moveToTrash(item: item)
+            }
+            self.mutatingStartupItemIDs.remove(item.id)
+            self.handleStartupMutationOutcome(outcome)
+        }
+    }
+
+    private func executeRemoveLoginItem(_ item: StartupItem) {
+        mutatingStartupItemIDs.insert(item.id)
+        Task {
+            let outcome = await DiskScanner.runOnIOQueue {
+                StartupItemController().removeLegacyLoginItem(item: item)
+            }
+            self.mutatingStartupItemIDs.remove(item.id)
+            self.handleStartupMutationOutcome(outcome)
+        }
+    }
+
+    private func handleStartupMutationOutcome(_ outcome: StartupMutationOutcome) {
+        switch outcome {
+        case .succeeded(let message):
+            appendLog(level: .success, message: message)
+            refreshStartupItems(forceProcessSample: true)
+        case .cancelled:
+            appendLog(level: .info, message: "已取消启动项修改操作。")
+        case .rejected(let reason):
+            appendLog(level: .warning, message: reason)
+            isLogDrawerExpanded = true
+        case .failed(let message):
+            appendLog(level: .error, message: message)
+            isLogDrawerExpanded = true
+        }
+    }
+
+    public func openLoginItemsSystemSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func openAutomationPrivacySettings() {
+        if let url = URL(string: "x-apple.preference.security?Privacy_Automation") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func revealStartupItemInFinder(_ item: StartupItem) {
+        guard let url = item.revealURL else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            let parent = url.deletingLastPathComponent()
+            if FileManager.default.fileExists(atPath: parent.path) {
+                NSWorkspace.shared.open(parent)
+            }
+        }
+    }
+
+    public func copyStartupItemPath(_ item: StartupItem) {
+        let pathToCopy = item.plistURL?.path ?? item.executablePath ?? item.appBundlePath ?? item.label
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(pathToCopy, forType: .string)
+        appendLog(level: .info, message: "已复制启动项路径：\(pathToCopy)")
     }
 
     public func openNetworkSettings() {
