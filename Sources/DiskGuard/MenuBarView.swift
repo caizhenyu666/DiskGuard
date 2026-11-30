@@ -5,26 +5,23 @@ import DiskGuardCore
 struct MenuBarLabelView: View {
     @ObservedObject var viewModel: AppViewModel
 
-    private var memoryPercent: Int {
-        Int((viewModel.systemSnapshot.memory.usedRatio * 100).rounded())
-    }
-
-    private var cpuPercent: Int {
-        Int((viewModel.systemSnapshot.cpu.totalUsage * 100).rounded())
-    }
-
-    private var vpnBadgeSuffix: String {
-        guard let badge = viewModel.systemSnapshot.health.vpn.shortBadgeText else {
-            return ""
-        }
-        return " · \(badge)"
+    private var formattedMetrics: String? {
+        MenuBarLabelFormatter.format(
+            showMetrics: viewModel.showMenuBarMetrics,
+            enabledMetrics: viewModel.menuBarMetrics,
+            memoryRatio: viewModel.systemSnapshot.memory.usedRatio,
+            cpuUsage: viewModel.systemSnapshot.cpu.totalUsage,
+            downloadBytesPerSec: viewModel.systemSnapshot.health.network.downloadBytesPerSec,
+            diskAvailableBytes: viewModel.volumeStats.importantAvailableBytes,
+            vpnShortBadge: viewModel.systemSnapshot.health.vpn.shortBadgeText
+        )
     }
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "externaldrive.badge.checkmark")
-            if viewModel.showMenuBarMetrics {
-                Text("\(memoryPercent)% · \(cpuPercent)%\(vpnBadgeSuffix)")
+            Image(systemName: viewModel.keepAwakeState.isActive ? "cup.and.saucer.fill" : "externaldrive.badge.checkmark")
+            if let formattedMetrics {
+                Text(formattedMetrics)
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             }
         }
@@ -51,10 +48,12 @@ struct MenuBarPopoverView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 10) {
             headerSection
 
             metricsGridSection
+
+            keepAwakeSection
 
             vpnSummaryStrip
 
@@ -69,12 +68,15 @@ struct MenuBarPopoverView: View {
             footerActions
         }
         .padding(14)
-        .frame(width: 304)
+        .frame(width: 322)
         .onAppear {
             floatingController.bind(viewModel: viewModel)
             floatingController.onRequestOpenMainWindow = { openWindow(id: "main") }
             AppDelegate.shared?.onReopenRequest = { [weak floatingController] in
                 floatingController?.restoreMainWindow()
+            }
+            AppDelegate.shared?.onWillTerminate = { [weak viewModel] in
+                viewModel?.deactivateKeepAwake()
             }
             AppDelegate.shared?.keepAliveInMenuBar = viewModel.showMenuBarExtra
             viewModel.startSystemMonitoring()
@@ -158,6 +160,85 @@ struct MenuBarPopoverView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var keepAwakeSection: some View {
+        let isActive = viewModel.keepAwakeState.isActive
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: isActive ? "cup.and.saucer.fill" : "cup.and.saucer")
+                    .font(.system(size: 11))
+                    .foregroundStyle(isActive ? Color.orange : .secondary)
+
+                Text("防休眠")
+                    .font(.system(size: 11, weight: .semibold))
+
+                Text(viewModel.keepAwakeState.remainingText())
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(isActive ? Color.orange : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background((isActive ? Color.orange : Color.primary).opacity(isActive ? 0.14 : 0.06))
+                    .clipShape(Capsule())
+
+                Spacer()
+
+                Picker("", selection: Binding(
+                    get: { viewModel.keepAwakeMode },
+                    set: { viewModel.setKeepAwakeMode($0) }
+                )) {
+                    ForEach(KeepAwakeMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.mini)
+                .frame(width: 92)
+            }
+
+            HStack(spacing: 5) {
+                ForEach([KeepAwakeDuration.minutes30, .hour1, .hours2, .indefinite]) { duration in
+                    let isCurrent = isActive && viewModel.keepAwakeState.duration == duration
+                    Button {
+                        if isCurrent {
+                            viewModel.deactivateKeepAwake()
+                        } else {
+                            viewModel.activateKeepAwake(duration: duration)
+                        }
+                    } label: {
+                        Text(duration.shortTitle)
+                            .font(.system(size: 10.5, weight: isCurrent ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 3.5)
+                            .background(isCurrent ? Color.orange : Color.primary.opacity(0.06))
+                            .foregroundStyle(isCurrent ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if isActive {
+                    Button {
+                        viewModel.deactivateKeepAwake()
+                    } label: {
+                        Text("关闭")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(Color.red.opacity(0.14))
+                            .foregroundStyle(.red)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
         .background(Color.primary.opacity(0.04))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
@@ -274,6 +355,28 @@ struct MenuBarPopoverView: View {
             }
 
             Toggle("菜单栏显示实时数值", isOn: $viewModel.showMenuBarMetrics)
+
+            if viewModel.showMenuBarMetrics {
+                HStack(spacing: 4) {
+                    ForEach(MenuBarMetric.allCases) { metric in
+                        let enabled = viewModel.menuBarMetrics.contains(metric)
+                        Button {
+                            viewModel.toggleMenuBarMetric(metric)
+                        } label: {
+                            Text(metric.displayName)
+                                .font(.system(size: 10, weight: enabled ? .semibold : .regular))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .frame(maxWidth: .infinity)
+                                .background(enabled ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                .foregroundStyle(enabled ? Color.accentColor : .secondary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             Toggle(
                 "登录时自动启动",
                 isOn: Binding(
@@ -287,11 +390,25 @@ struct MenuBarPopoverView: View {
     }
 
     private var footerActions: some View {
-        HStack {
+        HStack(spacing: 6) {
             Button("打开 DiskGuard") {
                 openAndFocusMainWindow()
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button("端口") {
+                viewModel.activeSection = .ports
+                openAndFocusMainWindow()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button("卸载") {
+                viewModel.activeSection = .uninstaller
+                openAndFocusMainWindow()
+            }
+            .buttonStyle(.bordered)
             .controlSize(.small)
 
             Spacer()

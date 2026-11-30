@@ -39,17 +39,23 @@ struct MainView: View {
 
                     contentListSection
 
+                case .uninstaller:
+                    AppUninstallerView(viewModel: viewModel)
+
+                case .startup:
+                    StartupItemsView(viewModel: viewModel)
+
                 case .memory:
                     MemoryTabView(viewModel: viewModel)
 
                 case .cpu:
                     CPUTabView(viewModel: viewModel)
 
+                case .ports:
+                    PortInspectorView(viewModel: viewModel)
+
                 case .health:
                     SystemHealthView(viewModel: viewModel)
-
-                case .startup:
-                    StartupItemsView(viewModel: viewModel)
                 }
 
                 Divider()
@@ -70,6 +76,10 @@ struct MainView: View {
         .onChange(of: viewModel.activeSection) { _, newSection in
             if newSection == .startup && viewModel.startupItems.isEmpty && !viewModel.isScanningStartup {
                 viewModel.refreshStartupItems()
+            } else if newSection == .uninstaller && viewModel.installedApps.isEmpty && !viewModel.isScanningApps {
+                viewModel.refreshInstalledApps()
+            } else if newSection == .ports && viewModel.listeningPorts.isEmpty && !viewModel.isScanningPorts {
+                viewModel.refreshListeningPorts()
             }
         }
         .onChange(of: viewModel.showMenuBarExtra) { _, newValue in
@@ -135,6 +145,13 @@ struct MainView: View {
                 items: payload.items,
                 onCancel: { viewModel.cancelPendingClean() },
                 onConfirm: { viewModel.executePendingClean() }
+            )
+        }
+        .sheet(item: $viewModel.pendingUninstallRequest) { request in
+            ConfirmUninstallSheet(
+                request: request,
+                onCancel: { viewModel.cancelPendingUninstall() },
+                onConfirm: { viewModel.confirmPendingUninstall() }
             )
         }
         .sheet(item: $viewModel.activeBrowser) { context in
@@ -277,6 +294,31 @@ struct MainView: View {
                     Toggle("菜单栏常驻图标", isOn: $viewModel.showMenuBarExtra)
                     Toggle("菜单栏显示实时数值", isOn: $viewModel.showMenuBarMetrics)
                         .disabled(!viewModel.showMenuBarExtra)
+                    Menu("菜单栏显示指标") {
+                        ForEach(MenuBarMetric.allCases) { metric in
+                            Toggle(
+                                metric.displayName,
+                                isOn: Binding(
+                                    get: { viewModel.menuBarMetrics.contains(metric) },
+                                    set: { _ in viewModel.toggleMenuBarMetric(metric) }
+                                )
+                            )
+                        }
+                    }
+                    .disabled(!viewModel.showMenuBarExtra || !viewModel.showMenuBarMetrics)
+                    Menu(viewModel.keepAwakeState.isActive ? "防休眠（\(viewModel.keepAwakeState.remainingText())）" : "防休眠（未开启）") {
+                        ForEach(KeepAwakeDuration.allCases) { duration in
+                            Button(duration.displayName) {
+                                viewModel.activateKeepAwake(duration: duration)
+                            }
+                        }
+                        if viewModel.keepAwakeState.isActive {
+                            Divider()
+                            Button("关闭防休眠") {
+                                viewModel.deactivateKeepAwake()
+                            }
+                        }
+                    }
                     Divider()
                     Picker("悬浮窗形态", selection: $viewModel.floatingHUDMode) {
                         ForEach(FloatingHUDMode.allCases) { mode in
@@ -314,12 +356,19 @@ struct MainView: View {
         AppDelegate.shared?.onReopenRequest = { [weak floatingController] in
             floatingController?.restoreMainWindow()
         }
+        AppDelegate.shared?.onWillTerminate = { [weak viewModel] in
+            viewModel?.deactivateKeepAwake()
+        }
         AppDelegate.shared?.keepAliveInMenuBar = viewModel.showMenuBarExtra
         if viewModel.items.isEmpty && !viewModel.isScanning {
             viewModel.startScan()
         }
         if viewModel.activeSection == .startup && viewModel.startupItems.isEmpty && !viewModel.isScanningStartup {
             viewModel.refreshStartupItems()
+        } else if viewModel.activeSection == .uninstaller && viewModel.installedApps.isEmpty && !viewModel.isScanningApps {
+            viewModel.refreshInstalledApps()
+        } else if viewModel.activeSection == .ports && viewModel.listeningPorts.isEmpty && !viewModel.isScanningPorts {
+            viewModel.refreshListeningPorts()
         }
         viewModel.checkForUpdatesOnLaunchIfNeeded()
     }
@@ -381,14 +430,18 @@ struct MainView: View {
         switch tab {
         case .storage:
             return nil
+        case .uninstaller:
+            return viewModel.installedApps.isEmpty ? nil : "\(viewModel.installedApps.count)"
+        case .startup:
+            return viewModel.thirdPartyStartupCount > 0 ? "\(viewModel.thirdPartyStartupCount)" : nil
         case .memory:
             return "\(Int((viewModel.systemSnapshot.memory.usedRatio * 100).rounded()))%"
         case .cpu:
             return String(format: "%.0f%%", viewModel.systemSnapshot.cpu.totalUsage * 100)
+        case .ports:
+            return viewModel.listeningPorts.isEmpty ? nil : "\(viewModel.listeningPorts.count)"
         case .health:
             return viewModel.systemSnapshot.health.vpn.shortBadgeText
-        case .startup:
-            return viewModel.thirdPartyStartupCount > 0 ? "\(viewModel.thirdPartyStartupCount)" : nil
         }
     }
 
@@ -406,7 +459,7 @@ struct MainView: View {
             case .systemProxy: return .blue
             case .direct: return .secondary
             }
-        case .storage, .cpu, .startup:
+        case .storage, .uninstaller, .startup, .cpu, .ports:
             return .secondary
         }
     }

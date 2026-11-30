@@ -25,47 +25,55 @@ public enum MainSectionGroup: String, CaseIterable, Sendable, Identifiable {
 
 public enum MainSectionTab: String, CaseIterable, Sendable, Identifiable {
     case storage
+    case uninstaller
+    case startup
     case memory
     case cpu
+    case ports
     case health
-    case startup
 
     public var id: String { rawValue }
 
     public var group: MainSectionGroup {
         switch self {
-        case .storage, .startup: return .management
-        case .memory, .cpu, .health: return .monitoring
+        case .storage, .uninstaller, .startup: return .management
+        case .memory, .cpu, .ports, .health: return .monitoring
         }
     }
 
     public var title: String {
         switch self {
         case .storage: return "存储空间"
+        case .uninstaller: return "应用卸载"
+        case .startup: return "启动项"
         case .memory: return "运行内存"
         case .cpu: return "处理器 CPU"
+        case .ports: return "本地端口"
         case .health: return "系统状态"
-        case .startup: return "启动项"
         }
     }
 
     public var headerSubtitle: String {
         switch self {
         case .storage: return "安全扫描可清理缓存与大文件，默认仅移入废纸篓"
+        case .uninstaller: return "扫描第三方应用与关联数据残留，勾选后统一移入废纸篓"
+        case .startup: return "排查后台自启进程与卸载残余，必要系统项已锁定保护"
         case .memory: return "物理内存压力、占用构成与进程内存排行"
         case .cpu: return "处理器负载趋势与高占用进程排查"
+        case .ports: return "纯本地排查 TCP 监听端口与占用进程，支持快速打开或安全释放"
         case .health: return "散热温度、实时网络吞吐、VPN / 代理与硬件健康"
-        case .startup: return "排查后台自启进程与卸载残余，必要系统项已锁定保护"
         }
     }
 
     public var icon: String {
         switch self {
         case .storage: return "internaldrive"
+        case .uninstaller: return "xmark.app"
+        case .startup: return "power.circle"
         case .memory: return "memorychip"
         case .cpu: return "cpu"
+        case .ports: return "cable.connector"
         case .health: return "heart.text.square"
-        case .startup: return "power.circle"
         }
     }
 }
@@ -1559,7 +1567,7 @@ public final class SystemMonitorSampler: @unchecked Sendable {
         return (entries, nextCPUMap, nextPIDCache)
     }
 
-    private static func decodeCBuffer(_ buffer: [CChar], maxLength: Int) -> String {
+    public static func decodeCBuffer(_ buffer: [CChar], maxLength: Int) -> String {
         buffer.withUnsafeBufferPointer { raw in
             guard let base = raw.baseAddress else { return "" }
             let bound = max(0, min(maxLength, raw.count))
@@ -1571,7 +1579,7 @@ public final class SystemMonitorSampler: @unchecked Sendable {
         }
     }
 
-    private static func readProcessUID(pid: Int32) -> uid_t? {
+    public static func readProcessUID(pid: Int32) -> uid_t? {
         var bsdInfo = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
         let rc = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsdInfo, size)

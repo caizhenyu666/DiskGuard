@@ -182,6 +182,20 @@ public enum PendingStartupAction: Identifiable {
     }
 }
 
+public struct PendingUninstallRequest: Identifiable, Sendable {
+    public let id = UUID()
+    public let app: InstalledAppInfo
+    public let artifacts: [AppRelatedArtifact]
+
+    public var totalBytes: Int64 {
+        artifacts.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    public var requiresAdmin: Bool {
+        artifacts.contains(where: \.requiresAdmin)
+    }
+}
+
 public struct MonitorTelemetry: Sendable, Equatable {
     public var snapshot: SystemSnapshot
     public var cpuHistory: [Double] = []
@@ -303,6 +317,19 @@ public final class AppViewModel: ObservableObject {
             preferences.showMenuBarMetrics = showMenuBarMetrics
         }
     }
+    @Published public var menuBarMetrics: Set<MenuBarMetric> = Set(MenuBarMetric.defaultSelection) {
+        didSet {
+            guard !isInitializing, menuBarMetrics != oldValue else { return }
+            preferences.menuBarMetrics = menuBarMetrics
+        }
+    }
+    @Published public var keepAwakeMode: KeepAwakeMode = .systemAndDisplay {
+        didSet {
+            guard !isInitializing, keepAwakeMode != oldValue else { return }
+            preferences.keepAwakeMode = keepAwakeMode
+        }
+    }
+    @Published public var keepAwakeState: KeepAwakeState = .inactive
     @Published public var launchAtLogin: Bool = false
     @Published public var startupItems: [StartupItem] = []
     @Published public var isScanningStartup: Bool = false
@@ -313,6 +340,21 @@ public final class AppViewModel: ObservableObject {
     @Published public var collapsedStartupGroups: Set<StartupGroupCategory> = []
     @Published public var pendingStartupAction: PendingStartupAction?
     @Published public var mutatingStartupItemIDs: Set<String> = []
+    @Published public var installedApps: [InstalledAppInfo] = []
+    @Published public var isScanningApps: Bool = false
+    @Published public var appScanDuration: TimeInterval?
+    @Published public var appSearchText: String = ""
+    @Published public var appSortOrder: AppSortOrder = .sizeDesc
+    @Published public var selectedUninstallAppID: String?
+    @Published public var selectedArtifactIDs: Set<String> = []
+    @Published public var isScanningAppArtifacts: Bool = false
+    @Published public var isUninstallingApp: Bool = false
+    @Published public var pendingUninstallRequest: PendingUninstallRequest?
+    @Published public var listeningPorts: [ListeningPortEntry] = []
+    @Published public var isScanningPorts: Bool = false
+    @Published public var portScanDuration: TimeInterval?
+    @Published public var portFilter: PortFilterTab = .all
+    @Published public var portSearchText: String = ""
     @Published public var collapsedTiers: Set<RiskTier> = [] {
         didSet {
             guard !isInitializing else { return }
@@ -326,6 +368,7 @@ public final class AppViewModel: ObservableObject {
 
     private let preferences: UserPreferences
     private let systemSampler: SystemMonitorSampler
+    private let keepAwakeController = KeepAwakeController()
     private var isInitializing = true
     private var scanTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -333,6 +376,12 @@ public final class AppViewModel: ObservableObject {
     private var monitorTask: Task<Void, Never>?
     private var startupScanTask: Task<Void, Never>?
     private var startupScanGeneration: UInt64 = 0
+    private var appScanTask: Task<Void, Never>?
+    private var appScanGeneration: UInt64 = 0
+    private var artifactScanTask: Task<Void, Never>?
+    private var artifactScanGeneration: UInt64 = 0
+    private var portScanTask: Task<Void, Never>?
+    private var portScanGeneration: UInt64 = 0
     private var hasAutoCheckedUpdate = false
     private var scanGeneration: UInt64 = 0
     private var streamedByID: [String: ScanItem] = [:]
@@ -359,6 +408,10 @@ public final class AppViewModel: ObservableObject {
         self.petDisplaySize = preferences.petDisplaySize
         self.showMenuBarExtra = preferences.showMenuBarExtra
         self.showMenuBarMetrics = preferences.showMenuBarMetrics
+        self.menuBarMetrics = preferences.menuBarMetrics
+        let savedKeepAwakeMode = preferences.keepAwakeMode
+        self.keepAwakeMode = savedKeepAwakeMode
+        self.keepAwakeState = KeepAwakeState(isActive: false, mode: savedKeepAwakeMode)
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         self.activeSection = MainSectionTab(rawValue: preferences.activeMainSectionRawValue) ?? .storage
         self.isInitializing = false
@@ -1319,6 +1372,9 @@ public final class AppViewModel: ObservableObject {
             }
             try? await Task.sleep(for: .milliseconds(450))
             await self.sampleSystemNow(includeProcesses: true)
+            if self.activeSection == .ports || !self.listeningPorts.isEmpty {
+                self.refreshListeningPorts()
+            }
         }
     }
 
@@ -1332,6 +1388,16 @@ public final class AppViewModel: ObservableObject {
                 let onProcessTab = (self.activeSection == .memory || self.activeSection == .cpu)
                 let needProcesses = !minimized && (onProcessTab || tickCount % 3 == 0)
                 let refreshDisk = (tickCount > 0 && tickCount % 10 == 0 && !self.isScanning && !self.isCleaning)
+
+                if self.keepAwakeState.isActive {
+                    let refreshed = self.keepAwakeController.refreshIfExpired(now: Date())
+                    if refreshed != self.keepAwakeState {
+                        self.keepAwakeState = refreshed
+                        if !refreshed.isActive {
+                            self.appendLog(level: .info, message: "定时防休眠已到期，已恢复系统默认休眠策略。")
+                        }
+                    }
+                }
 
                 await self.sampleSystemNow(includeProcesses: needProcesses)
                 if Task.isCancelled { return }
@@ -1396,5 +1462,344 @@ public final class AppViewModel: ObservableObject {
 
     private func appendLog(level: LogLevel, message: String) {
         logs.append(LogEntry(level: level, message: message))
+    }
+
+    // MARK: - MenuBar Metrics & Keep Awake
+
+    public func toggleMenuBarMetric(_ metric: MenuBarMetric) {
+        var next = menuBarMetrics
+        if next.contains(metric) {
+            next.remove(metric)
+        } else {
+            next.insert(metric)
+        }
+        menuBarMetrics = next
+    }
+
+    public func activateKeepAwake(duration: KeepAwakeDuration) {
+        let state = keepAwakeController.activate(duration: duration, mode: keepAwakeMode, now: Date())
+        keepAwakeState = state
+        if state.isActive {
+            appendLog(level: .info, message: "已开启防休眠：\(keepAwakeMode.displayName)（\(duration.displayName)）。")
+        } else {
+            appendLog(level: .warning, message: "未能创建防休眠系统断言（IOKit IOPMAssertion）。")
+        }
+    }
+
+    public func deactivateKeepAwake() {
+        let wasActive = keepAwakeState.isActive
+        let next = keepAwakeController.deactivate()
+        keepAwakeState = next
+        if wasActive {
+            appendLog(level: .info, message: "已关闭防休眠，恢复系统正常休眠。")
+        }
+    }
+
+    public func setKeepAwakeMode(_ mode: KeepAwakeMode) {
+        keepAwakeMode = mode
+        if keepAwakeState.isActive {
+            let duration = keepAwakeState.duration
+            let next = keepAwakeController.activate(duration: duration, mode: mode, now: Date())
+            keepAwakeState = next
+            appendLog(level: .info, message: "已切换防休眠模式为「\(mode.displayName)」。")
+        } else {
+            keepAwakeState = KeepAwakeState(isActive: false, mode: mode, duration: keepAwakeState.duration, expiresAt: nil)
+        }
+    }
+
+    // MARK: - Local Port Inspector
+
+    public var filteredListeningPorts: [ListeningPortEntry] {
+        PortInspector.filter(entries: listeningPorts, filter: portFilter, query: portSearchText)
+    }
+
+    public var commonDevPortCount: Int {
+        PortInspector.filter(entries: listeningPorts, filter: .devCommon, query: "").count
+    }
+
+    public var publicBindPortCount: Int {
+        listeningPorts.filter { !$0.isLoopbackOnly }.count
+    }
+
+    public var closablePortCount: Int {
+        listeningPorts.filter { !$0.isProtected }.count
+    }
+
+    public func count(for filter: PortFilterTab) -> Int {
+        PortInspector.filter(entries: listeningPorts, filter: filter, query: "").count
+    }
+
+    public func refreshListeningPorts() {
+        portScanTask?.cancel()
+        portScanGeneration &+= 1
+        let generation = portScanGeneration
+        isScanningPorts = true
+
+        portScanTask = Task {
+            let result = await DiskScanner.runOnIOQueue {
+                PortInspector.scanListeningPorts()
+            }
+            if Task.isCancelled || self.portScanGeneration != generation { return }
+            self.listeningPorts = result.entries
+            self.portScanDuration = result.durationSeconds
+            self.isScanningPorts = false
+        }
+    }
+
+    public func openPortInBrowser(_ entry: ListeningPortEntry) {
+        guard let url = entry.localBrowserURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    public func copyPortAddress(_ entry: ListeningPortEntry) {
+        let text = "http://localhost:\(entry.port)"
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        appendLog(level: .info, message: "已复制本地端口地址：\(text)（PID \(entry.pid) · \(entry.processName)）")
+    }
+
+    public func revealPortExecutableInFinder(_ entry: ListeningPortEntry) {
+        let targetPath = entry.appBundlePath ?? entry.executablePath
+        guard !targetPath.isEmpty else { return }
+        let url = URL(fileURLWithPath: targetPath)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    public func terminatePortProcess(_ entry: ListeningPortEntry, mode: ProcessController.TerminateMode) {
+        terminateProcess(entry.asProcessEntry, mode: mode)
+    }
+
+    // MARK: - App Uninstaller
+
+    public var filteredInstalledApps: [InstalledAppInfo] {
+        let query = appSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered: [InstalledAppInfo]
+        if query.isEmpty {
+            filtered = installedApps
+        } else {
+            filtered = installedApps.filter { app in
+                app.name.localizedCaseInsensitiveContains(query)
+                    || (app.bundleIdentifier?.localizedCaseInsensitiveContains(query) ?? false)
+                    || app.bundleURL.path.localizedCaseInsensitiveContains(query)
+            }
+        }
+
+        switch appSortOrder {
+        case .sizeDesc:
+            return filtered.sorted { lhs, rhs in
+                if lhs.totalKnownBytes != rhs.totalKnownBytes {
+                    return lhs.totalKnownBytes > rhs.totalKnownBytes
+                }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+        case .nameAsc:
+            return filtered.sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        case .recentDesc:
+            return filtered.sorted { lhs, rhs in
+                let lDate = lhs.lastModifiedDate ?? .distantPast
+                let rDate = rhs.lastModifiedDate ?? .distantPast
+                if lDate != rDate {
+                    return lDate > rDate
+                }
+                return lhs.bundleSizeBytes > rhs.bundleSizeBytes
+            }
+        }
+    }
+
+    public var selectedUninstallApp: InstalledAppInfo? {
+        guard let selectedUninstallAppID else { return nil }
+        return installedApps.first(where: { $0.id == selectedUninstallAppID })
+    }
+
+    public var totalInstalledAppsBytes: Int64 {
+        installedApps.reduce(0) { $0 + $1.bundleSizeBytes }
+    }
+
+    public var selectedUninstallArtifacts: [AppRelatedArtifact] {
+        guard let app = selectedUninstallApp else { return [] }
+        return app.artifacts.filter { selectedArtifactIDs.contains($0.id) && !$0.isProtected }
+    }
+
+    public var selectedUninstallBytes: Int64 {
+        selectedUninstallArtifacts.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    public func refreshInstalledApps() {
+        appScanTask?.cancel()
+        appScanGeneration &+= 1
+        let generation = appScanGeneration
+        isScanningApps = true
+
+        let runningSnapshot = NSWorkspace.shared.runningApplications.map {
+            (bundleIdentifier: $0.bundleIdentifier, bundleURL: $0.bundleURL, pid: $0.processIdentifier)
+        }
+        let cache = sizeCache
+
+        appScanTask = Task {
+            let outcome = await DiskScanner.runOnIOQueue {
+                let scanner = AppUninstallerScanner()
+                return scanner.scanInstalledApps(sizeCache: cache, runningApps: runningSnapshot)
+            }
+            if Task.isCancelled || self.appScanGeneration != generation { return }
+
+            self.installedApps = outcome.apps
+            self.appScanDuration = outcome.durationSeconds
+            self.isScanningApps = false
+
+            if let currentID = self.selectedUninstallAppID,
+               outcome.apps.contains(where: { $0.id == currentID }) {
+                self.selectAppForUninstall(currentID, forceReloadArtifacts: true)
+            } else if let firstUnprotected = outcome.apps.first(where: { !$0.isProtected }) ?? outcome.apps.first {
+                self.selectAppForUninstall(firstUnprotected.id, forceReloadArtifacts: false)
+            } else {
+                self.selectedUninstallAppID = nil
+                self.selectedArtifactIDs.removeAll()
+            }
+        }
+    }
+
+    public func selectAppForUninstall(_ appID: String, forceReloadArtifacts: Bool = false) {
+        selectedUninstallAppID = appID
+        guard let appIndex = installedApps.firstIndex(where: { $0.id == appID }) else {
+            selectedArtifactIDs.removeAll()
+            return
+        }
+
+        let app = installedApps[appIndex]
+        if app.artifactsLoaded && !forceReloadArtifacts {
+            selectedArtifactIDs = Set(app.artifacts.filter(\.isSelectedByDefault).map(\.id))
+            return
+        }
+
+        artifactScanTask?.cancel()
+        artifactScanGeneration &+= 1
+        let generation = artifactScanGeneration
+        isScanningAppArtifacts = true
+        selectedArtifactIDs.removeAll()
+
+        let otherBundleIDs = Set(
+            installedApps.compactMap { other -> String? in
+                guard other.id != app.id else { return nil }
+                return other.bundleIdentifier?.lowercased()
+            }
+        )
+        let cache = sizeCache
+
+        artifactScanTask = Task {
+            let artifacts = await DiskScanner.runOnIOQueue {
+                let scanner = AppUninstallerScanner()
+                return scanner.scanArtifacts(for: app, otherInstalledBundleIDs: otherBundleIDs, sizeCache: cache)
+            }
+            if Task.isCancelled || self.artifactScanGeneration != generation { return }
+            self.isScanningAppArtifacts = false
+
+            if let idx = self.installedApps.firstIndex(where: { $0.id == app.id }) {
+                self.installedApps[idx].artifacts = artifacts
+                self.installedApps[idx].artifactsLoaded = true
+                if self.selectedUninstallAppID == app.id {
+                    self.selectedArtifactIDs = Set(artifacts.filter(\.isSelectedByDefault).map(\.id))
+                }
+            }
+        }
+    }
+
+    public func toggleArtifactSelection(_ artifactID: String) {
+        guard let app = selectedUninstallApp,
+              let artifact = app.artifacts.first(where: { $0.id == artifactID }),
+              !artifact.isProtected else { return }
+        if selectedArtifactIDs.contains(artifactID) {
+            selectedArtifactIDs.remove(artifactID)
+        } else {
+            selectedArtifactIDs.insert(artifactID)
+        }
+    }
+
+    public func selectAllArtifactsForCurrentApp() {
+        guard let app = selectedUninstallApp else { return }
+        selectedArtifactIDs = Set(app.artifacts.filter { !$0.isProtected }.map(\.id))
+    }
+
+    public func selectOnlyLeftoversForCurrentApp() {
+        guard let app = selectedUninstallApp else { return }
+        selectedArtifactIDs = Set(app.artifacts.filter { !$0.isProtected && $0.category != .appBundle }.map(\.id))
+    }
+
+    public func revealAppOrArtifactInFinder(_ url: URL) {
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            let parent = url.deletingLastPathComponent()
+            if FileManager.default.fileExists(atPath: parent.path) {
+                NSWorkspace.shared.open(parent)
+            }
+        }
+    }
+
+    public func quitRunningApp(_ app: InstalledAppInfo) {
+        guard app.isRunning else { return }
+        for pid in app.runningPIDs {
+            if let running = NSRunningApplication(processIdentifier: pid) {
+                _ = running.terminate()
+            }
+        }
+        appendLog(level: .info, message: "已向「\(app.name)」发送退出请求。")
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            self.refreshInstalledApps()
+        }
+    }
+
+    public func requestUninstallCurrentApp() {
+        guard let app = selectedUninstallApp, !app.isProtected else { return }
+        let selected = selectedUninstallArtifacts
+        guard !selected.isEmpty else { return }
+        pendingUninstallRequest = PendingUninstallRequest(app: app, artifacts: selected)
+    }
+
+    public func cancelPendingUninstall() {
+        pendingUninstallRequest = nil
+    }
+
+    public func confirmPendingUninstall() {
+        guard let request = pendingUninstallRequest else { return }
+        pendingUninstallRequest = nil
+        isUninstallingApp = true
+        isLogDrawerExpanded = true
+
+        appendLog(level: .info, message: "开始安全卸载「\(request.app.name)」（共 \(request.artifacts.count) 项，移入废纸篓）...")
+
+        Task {
+            let report = await DiskScanner.runOnIOQueue {
+                AppUninstallerController().uninstall(
+                    app: request.app,
+                    selectedArtifacts: request.artifacts,
+                    quitIfRunning: true
+                )
+            }
+
+            self.isUninstallingApp = false
+            for entry in report.messages {
+                self.logs.append(entry)
+            }
+
+            if report.trashedCount > 0 {
+                self.appendLog(
+                    level: .success,
+                    message: "卸载处理完成：「\(report.appName)」共移入废纸篓 \(report.trashedCount) 项（合计 \(DiskByteFormatter.string(from: report.reclaimedBytes))，跳过 \(report.skippedCount) 项）。"
+                )
+                self.triggerPetCleanCelebration(reclaimedBytes: report.reclaimedBytes)
+            }
+
+            let stats = await DiskScanner.runOnIOQueue {
+                DiskScanner.readVolumeStats()
+            }
+            self.volumeStats = stats
+            self.refreshInstalledApps()
+        }
     }
 }

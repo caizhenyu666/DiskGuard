@@ -25,6 +25,8 @@ public struct UserPreferences: Sendable {
         static let petDisplaySize = "diskguard.petDisplaySize"
         static let floatingHUDOriginX = "diskguard.floatingHUDOriginX"
         static let floatingHUDOriginY = "diskguard.floatingHUDOriginY"
+        static let menuBarMetricsSelection = "diskguard.menuBarMetricsSelection"
+        static let keepAwakeMode = "diskguard.keepAwakeMode"
     }
 
     private var defaults: UserDefaults {
@@ -214,6 +216,31 @@ public struct UserPreferences: Sendable {
                 defaults.removeObject(forKey: Keys.floatingHUDOriginX)
                 defaults.removeObject(forKey: Keys.floatingHUDOriginY)
             }
+        }
+    }
+
+    public var menuBarMetrics: Set<MenuBarMetric> {
+        get {
+            guard let rawArray = defaults.stringArray(forKey: Keys.menuBarMetricsSelection) else {
+                return Set(MenuBarMetric.defaultSelection)
+            }
+            return Set(rawArray.compactMap(MenuBarMetric.init(rawValue:)))
+        }
+        nonmutating set {
+            defaults.set(newValue.map(\.rawValue).sorted(), forKey: Keys.menuBarMetricsSelection)
+        }
+    }
+
+    public var keepAwakeMode: KeepAwakeMode {
+        get {
+            guard let raw = defaults.string(forKey: Keys.keepAwakeMode),
+                  let mode = KeepAwakeMode(rawValue: raw) else {
+                return .systemAndDisplay
+            }
+            return mode
+        }
+        nonmutating set {
+            defaults.set(newValue.rawValue, forKey: Keys.keepAwakeMode)
         }
     }
 }
