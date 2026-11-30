@@ -93,14 +93,17 @@ struct AppUpdaterTests {
         #expect(AppUpdater.parseSHA256Text("abcd1234  DiskGuard-v1.2.0.zip") == nil)
     }
 
-    @Test("helperScriptContent waits for PID, escalates to TERM/KILL if stuck, swaps atomically, and launches without -n")
+    @Test("helperScriptContent waits for PID, swaps Contents in place to preserve inode, rolls back on failure, and launches without -n")
     func helperScriptContentBehavior() {
         let script = AppUpdater.helperScriptContent()
         #expect(script.contains("kill -0 \"$PID\""))
         #expect(script.contains("kill -TERM \"$PID\""))
         #expect(script.contains("kill -KILL \"$PID\""))
-        #expect(script.contains("mv \"$TARGET_APP\" \"$BACKUP_APP\""))
-        #expect(script.contains("mv \"$STAGED_APP\" \"$TARGET_APP\""))
+        #expect(script.contains("mv \"$TARGET_APP/Contents\" \"$BACKUP_CONTENTS\""))
+        #expect(script.contains("mv \"$STAGED_APP/Contents\" \"$TARGET_APP/Contents\""))
+        #expect(script.contains("mv \"$BACKUP_CONTENTS\" \"$TARGET_APP/Contents\""))
+        #expect(script.contains("touch \"$TARGET_APP\""))
+        #expect(script.contains("\"$LSREGISTER\" -f \"$TARGET_APP\""))
         #expect(script.contains("open \"$TARGET_APP\""))
         #expect(!script.contains("open -n "))
     }

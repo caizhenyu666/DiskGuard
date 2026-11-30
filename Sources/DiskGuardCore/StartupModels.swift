@@ -80,7 +80,7 @@ public enum StartupGroupCategory: String, CaseIterable, Sendable, Identifiable, 
         case .globalServices:
             return "对所有用户生效；全局守护进程与文件移除需管理员认证"
         case .loginItems:
-            return "App 登录时自动启动及应用包内置后台组件"
+            return "传统「登录时打开」及已激活的 App 内置登录项（系统设置「App 后台活动」同时涵盖上方用户/全局服务）"
         case .systemProtected:
             return "macOS 系统核心组件与受保护服务，已锁定禁止禁用或删除"
         }

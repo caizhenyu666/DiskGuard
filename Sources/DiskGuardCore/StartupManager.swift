@@ -539,6 +539,7 @@ public final class StartupItemScanner: Sendable {
 
         let embedded = scanEmbeddedAppHelpers(
             seenLaunchLabels: seenLaunchLabels,
+            userDisabledMap: userDisabledMap,
             launchctlStates: launchctlStates,
             runningProcesses: runningProcesses
         )
@@ -732,6 +733,7 @@ public final class StartupItemScanner: Sendable {
 
     private func scanEmbeddedAppHelpers(
         seenLaunchLabels: Set<String>,
+        userDisabledMap: [String: Bool],
         launchctlStates: [String: StartupRuntimeState],
         runningProcesses: [ProcessEntry]
     ) -> [StartupItem] {
@@ -776,6 +778,13 @@ public final class StartupItemScanner: Sendable {
                             runningProcesses: runningProcesses
                         )
 
+                        let isLoadedInLaunchctl = (launchctlStates[helperID] != nil)
+                        let disabledOverride = userDisabledMap[helperID]
+                        // Skip dormant bundled helpers that are neither running nor active in launchd.
+                        guard runtime.isRunning || isLoadedInLaunchctl || disabledOverride == false else {
+                            continue
+                        }
+
                         results.append(
                             StartupItem(
                                 id: itemID,
@@ -787,9 +796,9 @@ public final class StartupItemScanner: Sendable {
                                 executablePath: helperBundle?.executablePath ?? helperURL.path,
                                 programArguments: [],
                                 appBundlePath: appURL.path,
-                                isEnabled: nil,
+                                isEnabled: disabledOverride.map { !$0 } ?? true,
                                 runtime: runtime,
-                                triggers: StartupTriggerSummary(runAtLoad: true),
+                                triggers: StartupTriggerSummary(),
                                 isOrphan: false,
                                 capability: .openSystemSettings,
                                 protectionReason: nil
@@ -833,6 +842,12 @@ public final class StartupItemScanner: Sendable {
                             runningProcesses: runningProcesses
                         )
 
+                        let isLoadedInLaunchctl = (launchctlStates[parsed.label] != nil)
+                        let disabledOverride = userDisabledMap[parsed.label]
+                        guard runtime.isRunning || isLoadedInLaunchctl || disabledOverride == false else {
+                            continue
+                        }
+
                         results.append(
                             StartupItem(
                                 id: itemID,
@@ -844,7 +859,7 @@ public final class StartupItemScanner: Sendable {
                                 executablePath: resolvedExec,
                                 programArguments: parsed.programArguments,
                                 appBundlePath: appURL.path,
-                                isEnabled: nil,
+                                isEnabled: disabledOverride.map { !$0 } ?? true,
                                 runtime: runtime,
                                 triggers: parsed.triggers,
                                 isOrphan: false,

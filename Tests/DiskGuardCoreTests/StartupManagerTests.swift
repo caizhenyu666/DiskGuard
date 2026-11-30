@@ -455,4 +455,60 @@ struct StartupManagerTests {
         #expect(!FileManager.default.fileExists(atPath: userAgentURL.path))
         #expect(FileManager.default.fileExists(atPath: sb.safety.trashDirectory.appendingPathComponent("com.example.useragent.plist").path))
     }
+
+    @Test("scanEmbeddedAppHelpers filters out dormant login helpers and keeps active ones without runAtLoad badge")
+    func embeddedLoginHelperFiltering() throws {
+        let sb = try makeSandbox()
+        defer { cleanup(sb.root) }
+
+        let dormantHelperDir = sb.appsDir.appendingPathComponent("Dormant.app/Contents/Library/LoginItems/DormantHelper.app/Contents")
+        try FileManager.default.createDirectory(at: dormantHelperDir, withIntermediateDirectories: true)
+        try writePlist(["CFBundleIdentifier": "com.example.dormant.helper"], to: dormantHelperDir.appendingPathComponent("Info.plist"))
+
+        let activeHelperDir = sb.appsDir.appendingPathComponent("Active.app/Contents/Library/LoginItems/ActiveHelper.app/Contents")
+        try FileManager.default.createDirectory(at: activeHelperDir, withIntermediateDirectories: true)
+        try writePlist(["CFBundleIdentifier": "com.example.active.helper"], to: activeHelperDir.appendingPathComponent("Info.plist"))
+
+        let runner = MockCommandRunner()
+        runner.register(
+            executable: "/bin/launchctl",
+            argsPrefix: ["list"],
+            result: CommandExecutionResult(
+                exitCode: 0,
+                stdout: "PID\tStatus\tLabel\n444\t0\tcom.example.active.helper\n",
+                stderr: ""
+            )
+        )
+        runner.register(
+            executable: "/bin/launchctl",
+            argsPrefix: ["print-disabled", "gui/501"],
+            result: CommandExecutionResult(exitCode: 0, stdout: "", stderr: "")
+        )
+        runner.register(
+            executable: "/bin/launchctl",
+            argsPrefix: ["print-disabled", "system"],
+            result: CommandExecutionResult(exitCode: 0, stdout: "", stderr: "")
+        )
+
+        let scanner = StartupItemScanner(
+            safetyGuard: sb.safety,
+            commandRunner: runner,
+            applicationsDirectories: [sb.appsDir],
+            uid: 501,
+            gid: 20
+        )
+
+        let result = scanner.scanAll(
+            runningProcesses: [],
+            selfLaunchAtLoginEnabled: false,
+            includeLegacyLoginItems: false
+        )
+
+        #expect(!result.items.contains(where: { $0.label == "com.example.dormant.helper" }))
+        let activeItem = try #require(result.items.first(where: { $0.label == "com.example.active.helper" }))
+        #expect(activeItem.runtime.isRunning == true)
+        #expect(activeItem.runtime.pid == 444)
+        #expect(activeItem.triggers.runAtLoad == false)
+        #expect(activeItem.capability == .openSystemSettings)
+    }
 }

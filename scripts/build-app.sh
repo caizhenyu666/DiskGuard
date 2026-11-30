@@ -36,12 +36,14 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 echo "==> Generating DiskGuard app icon..."
-swift - "$RESOURCES_DIR/AppIcon.icns" <<'SWIFT'
+ICONSET_DIR="$TMP_ICON_DIR/AppIcon.iconset"
+mkdir -p "$ICONSET_DIR"
+swift - "$ICONSET_DIR" <<'SWIFT'
 import AppKit
 import CoreGraphics
 import Foundation
 
-let outPath = CommandLine.arguments[1]
+let iconsetDir = URL(fileURLWithPath: CommandLine.arguments[1])
 
 func renderPNG(size: Int) -> Data {
     let fsize = CGFloat(size)
@@ -62,6 +64,9 @@ func renderPNG(size: Int) -> Data {
     NSGraphicsContext.saveGraphicsState()
     let ctx = NSGraphicsContext(bitmapImageRep: rep)!
     NSGraphicsContext.current = ctx
+
+    // Zero out the bitmap buffer before drawing rounded corners so transparent pixels never show noise.
+    ctx.cgContext.clear(rect)
 
     let scale = fsize / 1024.0
     ctx.cgContext.scaleBy(x: scale, y: scale)
@@ -130,43 +135,28 @@ func renderPNG(size: Int) -> Data {
     check.stroke()
 
     NSGraphicsContext.restoreGraphicsState()
-    _ = rect
     return rep.representation(using: .png, properties: [:])!
 }
 
-func appendUInt32BE(_ value: UInt32, to data: inout Data) {
-    var be = value.bigEndian
-    withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
-}
-
-let chunks: [(String, Int)] = [
-    ("icp4", 16),
-    ("icp5", 32),
-    ("ic11", 32),
-    ("ic12", 64),
-    ("ic07", 128),
-    ("ic13", 256),
-    ("ic08", 256),
-    ("ic14", 512),
-    ("ic09", 512),
-    ("ic10", 1024)
+let entries: [(String, Int)] = [
+    ("icon_16x16.png", 16),
+    ("icon_16x16@2x.png", 32),
+    ("icon_32x32.png", 32),
+    ("icon_32x32@2x.png", 64),
+    ("icon_128x128.png", 128),
+    ("icon_128x128@2x.png", 256),
+    ("icon_256x256.png", 256),
+    ("icon_256x256@2x.png", 512),
+    ("icon_512x512.png", 512),
+    ("icon_512x512@2x.png", 1024)
 ]
 
-var body = Data()
-for (code, px) in chunks {
+for (filename, px) in entries {
     let png = renderPNG(size: px)
-    body.append(code.data(using: .ascii)!)
-    appendUInt32BE(UInt32(8 + png.count), to: &body)
-    body.append(png)
+    try png.write(to: iconsetDir.appendingPathComponent(filename))
 }
-
-var icns = Data()
-icns.append("icns".data(using: .ascii)!)
-appendUInt32BE(UInt32(8 + body.count), to: &icns)
-icns.append(body)
-
-try icns.write(to: URL(fileURLWithPath: outPath))
 SWIFT
+/usr/bin/iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
 
 echo "==> Assembling DiskGuard.app..."
 cp "$BIN_PATH" "$MACOS_DIR/DiskGuard"

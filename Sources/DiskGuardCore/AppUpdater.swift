@@ -495,6 +495,8 @@ public final class AppUpdater: Sendable {
         STAGED_APP="$3"
         TEMP_DIR="$4"
         BACKUP_APP="${TARGET_APP}.backup.$$"
+        BACKUP_CONTENTS="${TARGET_APP}.backup-contents.$$"
+        LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
         # Wait up to 5 seconds for current DiskGuard process to exit gracefully
         i=0
@@ -532,20 +534,46 @@ public final class AppUpdater: Sendable {
             done
         fi
 
-        if [ -e "$TARGET_APP" ]; then
-            mv "$TARGET_APP" "$BACKUP_APP"
-        fi
-
-        if mv "$STAGED_APP" "$TARGET_APP"; then
-            xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
-            rm -rf "$BACKUP_APP" "$TEMP_DIR"
-            open "$TARGET_APP"
-            exit 0
-        else
-            if [ -e "$BACKUP_APP" ] && [ ! -e "$TARGET_APP" ]; then
-                mv "$BACKUP_APP" "$TARGET_APP" || true
+        # Swap Contents/ inside the existing .app directory when possible so the outer bundle inode stays intact for Dock bookmarks.
+        if [ -d "$TARGET_APP" ] && [ -d "$STAGED_APP/Contents" ]; then
+            if [ -e "$TARGET_APP/Contents" ]; then
+                mv "$TARGET_APP/Contents" "$BACKUP_CONTENTS"
             fi
-            exit 1
+
+            if mv "$STAGED_APP/Contents" "$TARGET_APP/Contents"; then
+                xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+                touch "$TARGET_APP" 2>/dev/null || true
+                if [ -x "$LSREGISTER" ]; then
+                    "$LSREGISTER" -f "$TARGET_APP" >/dev/null 2>&1 || true
+                fi
+                rm -rf "$BACKUP_CONTENTS" "$TEMP_DIR"
+                open "$TARGET_APP"
+                exit 0
+            else
+                if [ -e "$BACKUP_CONTENTS" ] && [ ! -e "$TARGET_APP/Contents" ]; then
+                    mv "$BACKUP_CONTENTS" "$TARGET_APP/Contents" || true
+                fi
+                exit 1
+            fi
+        else
+            if [ -e "$TARGET_APP" ]; then
+                mv "$TARGET_APP" "$BACKUP_APP"
+            fi
+
+            if mv "$STAGED_APP" "$TARGET_APP"; then
+                xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+                if [ -x "$LSREGISTER" ]; then
+                    "$LSREGISTER" -f "$TARGET_APP" >/dev/null 2>&1 || true
+                fi
+                rm -rf "$BACKUP_APP" "$TEMP_DIR"
+                open "$TARGET_APP"
+                exit 0
+            else
+                if [ -e "$BACKUP_APP" ] && [ ! -e "$TARGET_APP" ]; then
+                    mv "$BACKUP_APP" "$TARGET_APP" || true
+                fi
+                exit 1
+            fi
         fi
         """
     }
