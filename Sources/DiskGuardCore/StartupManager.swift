@@ -452,7 +452,8 @@ public final class StartupItemScanner: Sendable {
     public func scanAll(
         runningProcesses: [ProcessEntry] = [],
         selfLaunchAtLoginEnabled: Bool = false,
-        includeLegacyLoginItems: Bool = true
+        includeLegacyLoginItems: Bool = true,
+        includeSystemCoreServices: Bool = false
     ) -> StartupScanResult {
         let start = CFAbsoluteTimeGetCurrent()
 
@@ -482,13 +483,15 @@ public final class StartupItemScanner: Sendable {
         var items: [StartupItem] = []
         var seenLaunchLabels = Set<String>()
 
-        let directories: [(kind: StartupItemKind, url: URL, disabledMap: [String: Bool])] = [
+        var directories: [(kind: StartupItemKind, url: URL, disabledMap: [String: Bool])] = [
             (.userLaunchAgent, safetyGuard.userLaunchAgentsDirectory, userDisabledMap),
             (.globalLaunchAgent, safetyGuard.globalLaunchAgentsDirectory, userDisabledMap),
-            (.globalLaunchDaemon, safetyGuard.globalLaunchDaemonsDirectory, systemDisabledMap),
-            (.systemLaunchAgent, safetyGuard.systemLaunchAgentsDirectory, userDisabledMap),
-            (.systemLaunchDaemon, safetyGuard.systemLaunchDaemonsDirectory, systemDisabledMap)
+            (.globalLaunchDaemon, safetyGuard.globalLaunchDaemonsDirectory, systemDisabledMap)
         ]
+        if includeSystemCoreServices {
+            directories.append((.systemLaunchAgent, safetyGuard.systemLaunchAgentsDirectory, userDisabledMap))
+            directories.append((.systemLaunchDaemon, safetyGuard.systemLaunchDaemonsDirectory, systemDisabledMap))
+        }
 
         for entry in directories {
             let scanned = scanLaunchDirectory(
@@ -629,7 +632,7 @@ public final class StartupItemScanner: Sendable {
                     displayName: displayName,
                     label: parsed.label,
                     kind: kind,
-                    groupCategory: protectionReason != nil ? .systemProtected : kind.groupCategory,
+                    groupCategory: (kind == .systemLaunchAgent || kind == .systemLaunchDaemon) ? .systemProtected : kind.groupCategory,
                     plistURL: fileURL.standardizedFileURL,
                     executablePath: parsed.executablePath,
                     programArguments: parsed.programArguments,

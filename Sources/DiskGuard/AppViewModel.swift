@@ -100,21 +100,19 @@ public enum PendingProcessAction: Identifiable {
 }
 
 public enum StartupFilterTab: String, CaseIterable, Identifiable {
-    case thirdParty
+    case all
     case running
     case orphans
     case loginItems
-    case protected
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .thirdParty: return "全部第三方"
+        case .all: return "全部"
         case .running: return "正在运行"
         case .orphans: return "卸载残余"
         case .loginItems: return "应用登录项"
-        case .protected: return "系统保护项"
         }
     }
 }
@@ -310,9 +308,9 @@ public final class AppViewModel: ObservableObject {
     @Published public var isScanningStartup: Bool = false
     @Published public var startupScanDuration: TimeInterval?
     @Published public var loginItemsAccess: LoginItemsAccessStatus = .available
-    @Published public var startupFilter: StartupFilterTab = .thirdParty
+    @Published public var startupFilter: StartupFilterTab = .all
     @Published public var startupSearchText: String = ""
-    @Published public var collapsedStartupGroups: Set<StartupGroupCategory> = [.systemProtected]
+    @Published public var collapsedStartupGroups: Set<StartupGroupCategory> = []
     @Published public var pendingStartupAction: PendingStartupAction?
     @Published public var mutatingStartupItemIDs: Set<String> = []
     @Published public var collapsedTiers: Set<RiskTier> = [] {
@@ -961,52 +959,47 @@ public final class AppViewModel: ObservableObject {
         startupItems.filter { $0.isThirdParty && $0.isOrphan }.count
     }
 
-    public var protectedStartupCount: Int {
-        startupItems.filter(\.isProtected).count
+    public var enabledStartupCount: Int {
+        startupItems.filter { $0.isThirdParty && $0.isEnabled == true }.count
     }
 
     public func count(for filter: StartupFilterTab) -> Int {
         switch filter {
-        case .thirdParty:
-            return thirdPartyStartupCount
+        case .all:
+            return startupItems.filter { $0.groupCategory != .systemProtected }.count
         case .running:
-            return startupItems.filter { $0.isThirdParty && $0.runtime.isRunning }.count
+            return startupItems.filter { $0.groupCategory != .systemProtected && $0.runtime.isRunning }.count
         case .orphans:
-            return orphanStartupCount
+            return startupItems.filter { $0.groupCategory != .systemProtected && $0.isOrphan }.count
         case .loginItems:
             return startupItems.filter { $0.groupCategory == .loginItems }.count
-        case .protected:
-            return protectedStartupCount
         }
     }
 
     public var visibleStartupGroups: [StartupGroupCategory] {
         switch startupFilter {
-        case .thirdParty, .running, .orphans:
-            return StartupGroupCategory.allCases
+        case .all, .running, .orphans:
+            return [.userAgents, .globalServices, .loginItems]
         case .loginItems:
             return [.loginItems]
-        case .protected:
-            return [.systemProtected]
         }
     }
 
     public func filteredStartupItems(for group: StartupGroupCategory) -> [StartupItem] {
+        guard group != .systemProtected else { return [] }
         let query = startupSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return startupItems.filter { item in
             guard item.groupCategory == group else { return false }
 
             switch startupFilter {
-            case .thirdParty:
-                if !query.isEmpty { break }
+            case .all:
+                break
             case .running:
-                if item.isProtected || !item.runtime.isRunning { return false }
+                if !item.runtime.isRunning { return false }
             case .orphans:
-                if item.isProtected || !item.isOrphan { return false }
+                if !item.isOrphan { return false }
             case .loginItems:
                 if item.groupCategory != .loginItems { return false }
-            case .protected:
-                if !item.isProtected { return false }
             }
 
             guard !query.isEmpty else { return true }
@@ -1068,11 +1061,11 @@ public final class AppViewModel: ObservableObject {
             self.appendLog(
                 level: .info,
                 message: String(
-                    format: "启动项扫描完成（%.2f 秒）：发现 %d 项第三方启动项（%d 项正在后台运行），%d 项系统核心服务受保护。",
+                    format: "启动项扫描完成（%.2f 秒）：共 %d 项（%d 项正在后台运行，%d 项卸载残余）。",
                     result.durationSeconds,
                     self.thirdPartyStartupCount,
                     self.runningThirdPartyStartupCount,
-                    self.protectedStartupCount
+                    self.orphanStartupCount
                 )
             )
         }

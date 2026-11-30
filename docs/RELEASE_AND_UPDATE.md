@@ -55,7 +55,7 @@ cat dist/DiskGuard-v<X.Y.Z>.zip.sha256
 
 ## 3. 本地覆盖安装 / 更新测试
 
-当用户要求“覆盖本地 app”或本地验收正式包时，先结束旧进程，再完整替换 `/Applications/DiskGuard.app` 并启动：
+默认在完成发布后**不覆盖本地 `/Applications/DiskGuard.app`**，由用户在应用内通过「检查更新」完成自更新。仅当用户明确要求“覆盖本地 app”或本地验收正式包时，才先结束旧进程，再完整替换 `/Applications/DiskGuard.app` 并启动：
 
 ```bash
 pkill -x DiskGuard || true
@@ -101,5 +101,5 @@ codesign -dv --requirements - /Applications/DiskGuard.app
 - [ ] 功能改动与对应单元测试已补充，并确认工作区无无关临时文件。
 - [ ] `swift test --disable-sandbox --disable-xctest --enable-swift-testing` 全量通过且 0 编译警告。
 - [ ] 若改动涉及窗口生命周期、菜单栏常驻、悬浮窗或轮询 UI，已对 `dist/DiskGuard.app` 实机启动并使用 `sample` 验证稳态 CPU 正常。
-- [ ] 所有代码修改已先提交至 `main`，再运行 `./scripts/release.sh <X.Y.Z> "<Release Notes>"`。
-- [ ] 已核验 GitHub Release 页面与 `.zip` / `.zip.sha256` 资产上传状态；若用户要求，已同步更新本地 `/Applications/DiskGuard.app`。
+- [ ] 所有代码修改已先提交至 `main`，再运行 `./scripts/release.sh <X.Y.Z> "<Release Notes>"`（除非用户明确要求暂不发布）。
+- [ ] 已核验 GitHub Release 页面与 `.zip` / `.zip.sha256` 资产上传状态（默认不覆盖本地 `/Applications/DiskGuard.app`，留待用户在应用内点击「检查更新」自更新；若用户明确要求本地覆盖，再执行 `ditto` 安装）。

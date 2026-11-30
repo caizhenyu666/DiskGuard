@@ -393,6 +393,9 @@ struct StartupManagerTests {
             includeLegacyLoginItems: true
         )
 
+        // Default scan excludes /System/Library/Launch* core services
+        #expect(!scanResult.items.contains(where: { $0.label == "com.apple.core" }))
+
         let userAgent = try #require(scanResult.items.first(where: { $0.label == "com.example.useragent" }))
         #expect(userAgent.isEnabled == false) // launchctl print-disabled overrides plist Disabled=false
         #expect(userAgent.runtime.isRunning == true)
@@ -405,7 +408,13 @@ struct StartupManagerTests {
         #expect(daemon.requiresAdminForToggle == true)
         #expect(daemon.requiresAdminForTrash == true)
 
-        let systemAgent = try #require(scanResult.items.first(where: { $0.label == "com.apple.core" }))
+        let fullSystemScan = scanner.scanAll(
+            runningProcesses: [],
+            selfLaunchAtLoginEnabled: true,
+            includeLegacyLoginItems: false,
+            includeSystemCoreServices: true
+        )
+        let systemAgent = try #require(fullSystemScan.items.first(where: { $0.label == "com.apple.core" }))
         #expect(systemAgent.isProtected == true)
         #expect(systemAgent.groupCategory == .systemProtected)
 

@@ -33,7 +33,7 @@ struct StartupItemsView: View {
             HStack {
                 Text("启动项检查与后台自启管理")
                     .font(.system(size: 13, weight: .semibold))
-                Text("· 排查偷跑驻留进程与卸载残余，系统核心项已锁定不可操作")
+                Text("· 排查后台驻留进程与卸载残余，必要项已自动锁定保护")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
 
@@ -84,10 +84,10 @@ struct StartupItemsView: View {
                     tint: viewModel.orphanStartupCount > 0 ? .orange : .secondary
                 )
                 summaryTile(
-                    title: "系统保护项",
-                    value: "\(viewModel.protectedStartupCount)",
-                    subtitle: "必要组件锁定仅只读展示",
-                    tint: .secondary
+                    title: "已启用自启",
+                    value: "\(viewModel.enabledStartupCount)",
+                    subtitle: "当前处于开启状态的项",
+                    tint: .blue
                 )
             }
         }
@@ -275,7 +275,7 @@ struct StartupItemsView: View {
     }
 
     private func groupSectionView(group: StartupGroupCategory, items: [StartupItem]) -> some View {
-        let isCollapsed = viewModel.collapsedStartupGroups.contains(group) && viewModel.startupFilter != .protected
+        let isCollapsed = viewModel.collapsedStartupGroups.contains(group)
         let runningCount = items.filter { $0.runtime.isRunning }.count
 
         return VStack(spacing: 0) {
@@ -327,7 +327,7 @@ struct StartupItemsView: View {
 
             if !isCollapsed {
                 Divider()
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(items) { item in
                         startupItemRow(item)
                         if item.id != items.last?.id {

@@ -9,12 +9,12 @@
 - **平台与工具链**：macOS 14+（Swift 6.0 / SwiftPM / SwiftUI + AppKit），Bundle ID：`com.local.diskguard`，默认 GitHub 仓库：`caizhenyu666/DiskGuard`（当前本地安装于 `/Applications/DiskGuard.app`）。
 - **核心模块划分**：
   - `Sources/DiskGuardCore/`：纯业务逻辑、系统采样与安全校验（不直接依赖 UI 视图）
-    - `Models.swift`、`RuleCatalog.swift`、`DiskScanner.swift`、`FastDirectorySizer.swift`、`SafetyGuard.swift`、`SystemMonitor.swift`、`UserPreferences.swift`、`AppUpdater.swift`
+    - `Models.swift`、`RuleCatalog.swift`、`DiskScanner.swift`、`FastDirectorySizer.swift`、`SafetyGuard.swift`、`SystemMonitor.swift`、`DesktopPet.swift`、`StartupModels.swift`、`StartupSafetyGuard.swift`、`StartupManager.swift`、`UserPreferences.swift`、`AppUpdater.swift`
   - `Sources/DiskGuard/`：SwiftUI 应用层与窗口管理
-    - `DiskGuardApp.swift`、`AppViewModel.swift`、`MainView.swift`、`ProcessMonitorViews.swift`、`SystemHealthView.swift`、`FloatingMonitorPanel.swift`、`MenuBarView.swift`、`DirectoryBrowserView.swift`、`ConfirmCleanSheet.swift`、`UpdateSheet.swift`
-  - `Tests/DiskGuardCoreTests/`：Swift Testing 单元测试（`AppUpdaterTests.swift`、`DiskScannerTests.swift`、`SafetyGuardTests.swift`、`SystemMonitorTests.swift`）
+    - `DiskGuardApp.swift`、`AppViewModel.swift`、`MainView.swift`、`ProcessMonitorViews.swift`、`SystemHealthView.swift`、`StartupItemsView.swift`、`DesktopPetView.swift`、`PetAssetStore.swift`、`PetImportSheet.swift`、`FloatingMonitorPanel.swift`、`MenuBarView.swift`、`DirectoryBrowserView.swift`、`ConfirmCleanSheet.swift`、`UpdateSheet.swift`
+  - `Tests/DiskGuardCoreTests/`：Swift Testing 单元测试（`AppUpdaterTests.swift`、`DesktopPetTests.swift`、`DiskScannerTests.swift`、`SafetyGuardTests.swift`、`StartupManagerTests.swift`、`SystemMonitorTests.swift`）
   - `scripts/`：`build-app.sh`、`release.sh`、`setup-signing-cert.sh`
-  - `VERSION`：单一版本真源（SemVer `X.Y.Z`，如 `1.4.1`）；`dist/`：本地构建与发布产物输出（已在 `.gitignore` 中忽略）。
+  - `VERSION`：单一版本真源（SemVer `X.Y.Z`，如 `1.6.1`）；`dist/`：本地构建与发布产物输出（已在 `.gitignore` 中忽略）。
 
 ---
 
@@ -74,6 +74,9 @@
      REQUIRE_FIXED_SIGNING=1 ./scripts/build-app.sh
      ```
      启动 `dist/DiskGuard.app` 跳过首次扫描后使用 `/usr/bin/sample <PID> 2` 检查稳态主线程应空闲于 `mach_msg2_trap`（无 `flushObservers` 自旋与异常 CPU 飙高）。
-4. **收尾约束**
-   - 除非用户明确要求「提交」「发布」或「覆盖本地应用」，否则**不要擅自执行** `git commit`、`git push`、`./scripts/release.sh` 或覆盖 `/Applications/DiskGuard.app`。
+4. **收尾与默认发布安装规则**
+   - 每次完成功能迭代或 Bug 修复并通过第 3 步全部验证（全量测试 100% 通过、0 编译警告、Release 编译通过，且涉及 UI/生命周期改动时已完成 `sample` 稳态验证）后，**默认自动执行以下交付收尾流程**（除非用户在当前会话中明确说明仅保留本地改动或暂不发布）：
+     1. 将工作区改动 `git commit` 到 `main`（严禁对 `main` 执行 `git push --force`）；
+     2. 按 SemVer 递增版本号（Bug 修复/性能优化递增 `PATCH`，新功能递增 `MINOR`），执行 `REQUIRE_FIXED_SIGNING=1` 规范的 `./scripts/release.sh <X.Y.Z> "<Release Notes>"` 推送 Tag 并发布 GitHub Release，核验 `.zip` 与 `.sha256` 资产已上传；
+     3. **默认不覆盖本地 `/Applications/DiskGuard.app`**，保留当前安装版本以便用户直接在应用内点击「检查更新」自更新（仅当用户明确要求“覆盖本地应用”时，才执行 `ditto dist/DiskGuard.app /Applications/DiskGuard.app` 覆盖并重启）。
    - 汇报结果时只陈述本轮实际观察到的文件路径、符号名、实测结果与耗时数据。
