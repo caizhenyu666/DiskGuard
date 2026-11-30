@@ -296,4 +296,16 @@ struct SystemMonitorTests {
         #expect(proxyOnly.isVPNActive == false)
         #expect(proxyOnly.shortBadgeText == "代理")
     }
+
+    @Test("MainSectionGroup partitions all MainSectionTab items cleanly without duplicates")
+    func sidebarGroupPartitioning() {
+        let groupedTabs = MainSectionGroup.allCases.flatMap(\.tabs)
+        #expect(groupedTabs.count == MainSectionTab.allCases.count)
+        #expect(Set(groupedTabs) == Set(MainSectionTab.allCases))
+        for tab in MainSectionTab.allCases {
+            #expect(!tab.title.isEmpty)
+            #expect(!tab.icon.isEmpty)
+            #expect(!tab.headerSubtitle.isEmpty)
+        }
+    }
 }

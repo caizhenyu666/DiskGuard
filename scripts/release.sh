@@ -55,6 +55,12 @@ echo "==> Packaging $ZIP_NAME..."
 ditto -c -k --sequesterRsrc --keepParent "$DIST_DIR/DiskGuard.app" "$ZIP_PATH"
 (cd "$DIST_DIR" && shasum -a 256 "$ZIP_NAME" > "${ZIP_NAME}.sha256")
 
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "$LSREGISTER" && -d "$DIST_DIR/DiskGuard.app" ]]; then
+  "$LSREGISTER" -u "$DIST_DIR/DiskGuard.app" >/dev/null 2>&1 || true
+fi
+rm -rf "$DIST_DIR/DiskGuard.app"
+
 if ! git diff --quiet -- "$ROOT_DIR/VERSION"; then
   git add "$ROOT_DIR/VERSION"
   git commit -m "chore(release): bump version to ${VERSION}"

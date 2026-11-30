@@ -38,7 +38,7 @@
 2. 写入新版本号到 `VERSION`。
 3. 运行全量单元测试：`swift test --disable-sandbox --disable-xctest --enable-swift-testing`。
 4. 以 `REQUIRE_FIXED_SIGNING=1` 执行 `./scripts/build-app.sh`：编译 `-c release`、生成图标与 `Info.plist`、使用 `DiskGuard Local Signing` 签名并输出至 `dist/DiskGuard.app`。
-5. 通过 `ditto -c -k --sequesterRsrc --keepParent` 打包 `dist/DiskGuard-v<X.Y.Z>.zip`，并生成 `dist/DiskGuard-v<X.Y.Z>.zip.sha256`。
+5. 通过 `ditto -c -k --sequesterRsrc --keepParent` 打包 `dist/DiskGuard-v<X.Y.Z>.zip`，生成 `dist/DiskGuard-v<X.Y.Z>.zip.sha256`，随后从 LaunchServices 注销并清理 `dist/DiskGuard.app`（避免工程目录遗留重复 `.app` 副本）。
 6. 若 `VERSION` 有变更则自动提交 `chore(release): bump version to <X.Y.Z>`，创建 Annotated Tag `v<X.Y.Z>` 并 `git push origin main --follow-tags`。
 7. 调用 `gh release create` 发布 GitHub Release 并上传 `.zip` 与 `.sha256` 两个资产文件。
 

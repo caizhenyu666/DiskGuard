@@ -13,9 +13,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let currentPID = NSRunningApplication.current.processIdentifier
         if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .first(where: { $0.processIdentifier != currentPID }) {
+            NSApp.setActivationPolicy(.prohibited)
             existing.activate(options: [.activateAllWindows])
             NSApp.terminate(nil)
-            return
+            exit(0)
         }
         AppDelegate.shared = self
         NSApp.setActivationPolicy(.regular)
@@ -47,10 +48,10 @@ struct DiskGuardApp: App {
     var body: some Scene {
         Window("DiskGuard", id: "main") {
             MainView(viewModel: viewModel, floatingController: floatingController)
-                .frame(minWidth: 920, minHeight: 640)
+                .frame(minWidth: 960, minHeight: 640)
                 .preferredColorScheme(preferredScheme)
         }
-        .defaultSize(width: 1060, height: 760)
+        .defaultSize(width: 1080, height: 760)
         .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra(isInserted: menuBarInsertedBinding) {

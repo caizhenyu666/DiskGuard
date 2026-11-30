@@ -31,19 +31,17 @@ struct StartupItemsView: View {
     private var headerSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("启动项检查与后台自启管理")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("· 排查后台驻留进程与卸载残余，必要项已自动锁定保护")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
                 if let duration = viewModel.startupScanDuration, !viewModel.isScanningStartup {
-                    Text(String(format: "扫描耗时 %.2fs", duration))
-                        .font(.system(size: 11).monospacedDigit())
+                    Text(String(format: "共检查 %d 个启动项 · 扫描耗时 %.2fs", viewModel.thirdPartyStartupCount, duration))
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("已扫描用户后台代理、全局服务与登录项")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
+
+                Spacer()
 
                 Button {
                     viewModel.openLoginItemsSystemSettings()

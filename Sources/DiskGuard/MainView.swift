@@ -6,49 +6,57 @@ struct MainView: View {
     @ObservedObject var floatingController: FloatingMonitorController
     @Environment(\.openWindow) private var openWindow
     @State private var hoveredID: String?
+    @State private var hoveredTab: MainSectionTab?
 
     var body: some View {
-        VStack(spacing: 0) {
-            topNavigationBar
-                .padding(.horizontal, 24)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
+        HStack(spacing: 0) {
+            sidebarNavigation
 
             Divider()
 
-            switch viewModel.activeSection {
-            case .storage:
-                storageHeaderSection
-                    .padding(.horizontal, 24)
+            VStack(spacing: 0) {
+                contentHeaderBar
+                    .padding(.horizontal, 22)
                     .padding(.top, 12)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 11)
 
                 Divider()
 
-                toolbarSection
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 10)
+                switch viewModel.activeSection {
+                case .storage:
+                    storageHeaderSection
+                        .padding(.horizontal, 24)
+                        .padding(.top, 12)
+                        .padding(.bottom, 10)
+
+                    Divider()
+
+                    toolbarSection
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 10)
+
+                    Divider()
+
+                    contentListSection
+
+                case .memory:
+                    MemoryTabView(viewModel: viewModel)
+
+                case .cpu:
+                    CPUTabView(viewModel: viewModel)
+
+                case .health:
+                    SystemHealthView(viewModel: viewModel)
+
+                case .startup:
+                    StartupItemsView(viewModel: viewModel)
+                }
 
                 Divider()
 
-                contentListSection
-
-            case .memory:
-                MemoryTabView(viewModel: viewModel)
-
-            case .cpu:
-                CPUTabView(viewModel: viewModel)
-
-            case .health:
-                SystemHealthView(viewModel: viewModel)
-
-            case .startup:
-                StartupItemsView(viewModel: viewModel)
+                bottomDrawerSection
             }
-
-            Divider()
-
-            bottomDrawerSection
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .background(
@@ -134,52 +142,112 @@ struct MainView: View {
         }
     }
 
-    // MARK: - Top Navigation Bar
+    // MARK: - Sidebar Navigation & Header Bar
 
-    private var topNavigationBar: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 10) {
+    private var sidebarNavigation: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [Color.accentColor.opacity(0.9), Color.teal],
+                                colors: [Color.accentColor.opacity(0.92), Color.teal],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 30)
                     Image(systemName: "externaldrive.badge.checkmark")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Text("DiskGuard")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .lineLimit(1)
                         versionPill
                     }
                     Text("macOS 存储与系统监控")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 34)
+            .padding(.bottom, 12)
 
-            Spacer()
+            Divider()
+                .padding(.horizontal, 12)
 
-            HStack(spacing: 3) {
-                ForEach(MainSectionTab.allCases) { tab in
-                    sectionTabButton(tab)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(MainSectionGroup.allCases) { group in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(group.title)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 2)
+
+                            ForEach(group.tabs) { tab in
+                                sidebarNavButton(tab)
+                            }
+                        }
+                    }
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 12)
             }
-            .padding(3)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
+
+            Divider()
+                .padding(.horizontal, 12)
+
+            sidebarFooterSummary
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+        }
+        .frame(width: 198)
+        .frame(maxHeight: .infinity)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+    }
+
+    private var sidebarFooterSummary: some View {
+        let memPct = Int((viewModel.systemSnapshot.memory.usedRatio * 100).rounded())
+        let cpuPct = Int((viewModel.systemSnapshot.cpu.totalUsage * 100).rounded())
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("可用磁盘")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(DiskByteFormatter.string(from: viewModel.volumeStats.importantAvailableBytes))
+                    .fontWeight(.medium)
+                    .foregroundStyle(viewModel.volumeStats.importantAvailableBytes < 20_000_000_000 ? .orange : .primary)
+            }
+            .font(.system(size: 11).monospacedDigit())
+
+            HStack {
+                Text("内存 \(memPct)% · CPU \(cpuPct)%")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .font(.system(size: 10.5).monospacedDigit())
+        }
+    }
+
+    private var contentHeaderBar: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(viewModel.activeSection.title)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(viewModel.activeSection.headerSubtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
 
             Spacer()
 
@@ -256,47 +324,91 @@ struct MainView: View {
         viewModel.checkForUpdatesOnLaunchIfNeeded()
     }
 
-    private func sectionTabButton(_ tab: MainSectionTab) -> some View {
+    private func sidebarNavButton(_ tab: MainSectionTab) -> some View {
         let isSelected = viewModel.activeSection == tab
-        let liveTag: String? = {
-            switch tab {
-            case .storage:
-                return nil
-            case .memory:
-                return "\(Int((viewModel.systemSnapshot.memory.usedRatio * 100).rounded()))%"
-            case .cpu:
-                return String(format: "%.0f%%", viewModel.systemSnapshot.cpu.totalUsage * 100)
-            case .health:
-                return viewModel.systemSnapshot.health.vpn.shortBadgeText
-            case .startup:
-                return viewModel.thirdPartyStartupCount > 0 ? "\(viewModel.thirdPartyStartupCount)" : nil
-            }
-        }()
+        let isHovered = hoveredTab == tab
+        let liveTag = sidebarLiveTag(for: tab)
+        let badgeTint = sidebarBadgeTint(for: tab)
 
         return Button {
             viewModel.activeSection = tab
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 Image(systemName: tab.icon)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .frame(width: 18, alignment: .center)
+
                 Text(tab.title)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
                 if let liveTag {
                     Text(liveTag)
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(isSelected ? Color.white.opacity(0.22) : Color.primary.opacity(0.07))
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .foregroundStyle(isSelected ? Color.white : badgeTint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            isSelected
+                                ? Color.white.opacity(0.22)
+                                : badgeTint.opacity(badgeTint == .secondary ? 0.12 : 0.14)
+                        )
                         .clipShape(Capsule())
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(isSelected ? Color.accentColor : Color.clear)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected
+                    ? Color.accentColor
+                    : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+            )
             .foregroundStyle(isSelected ? .white : .primary)
-            .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
+        }
+    }
+
+    private func sidebarLiveTag(for tab: MainSectionTab) -> String? {
+        switch tab {
+        case .storage:
+            return nil
+        case .memory:
+            return "\(Int((viewModel.systemSnapshot.memory.usedRatio * 100).rounded()))%"
+        case .cpu:
+            return String(format: "%.0f%%", viewModel.systemSnapshot.cpu.totalUsage * 100)
+        case .health:
+            return viewModel.systemSnapshot.health.vpn.shortBadgeText
+        case .startup:
+            return viewModel.thirdPartyStartupCount > 0 ? "\(viewModel.thirdPartyStartupCount)" : nil
+        }
+    }
+
+    private func sidebarBadgeTint(for tab: MainSectionTab) -> Color {
+        switch tab {
+        case .memory:
+            switch viewModel.systemSnapshot.memory.pressure {
+            case .normal: return .secondary
+            case .warning: return .orange
+            case .critical: return .red
+            }
+        case .health:
+            switch viewModel.systemSnapshot.health.vpn.kind {
+            case .systemVPN, .tunTunnel: return .green
+            case .systemProxy: return .blue
+            case .direct: return .secondary
+            }
+        case .storage, .cpu, .startup:
+            return .secondary
+        }
     }
 
     // MARK: - Storage Header & Capacity Bar

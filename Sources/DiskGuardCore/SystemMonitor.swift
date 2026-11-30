@@ -5,6 +5,24 @@ import IOKit
 import IOKit.ps
 import SystemConfiguration
 
+public enum MainSectionGroup: String, CaseIterable, Sendable, Identifiable {
+    case management
+    case monitoring
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .management: return "清理与管理"
+        case .monitoring: return "实时监控"
+        }
+    }
+
+    public var tabs: [MainSectionTab] {
+        MainSectionTab.allCases.filter { $0.group == self }
+    }
+}
+
 public enum MainSectionTab: String, CaseIterable, Sendable, Identifiable {
     case storage
     case memory
@@ -14,6 +32,13 @@ public enum MainSectionTab: String, CaseIterable, Sendable, Identifiable {
 
     public var id: String { rawValue }
 
+    public var group: MainSectionGroup {
+        switch self {
+        case .storage, .startup: return .management
+        case .memory, .cpu, .health: return .monitoring
+        }
+    }
+
     public var title: String {
         switch self {
         case .storage: return "存储空间"
@@ -21,6 +46,16 @@ public enum MainSectionTab: String, CaseIterable, Sendable, Identifiable {
         case .cpu: return "处理器 CPU"
         case .health: return "系统状态"
         case .startup: return "启动项"
+        }
+    }
+
+    public var headerSubtitle: String {
+        switch self {
+        case .storage: return "安全扫描可清理缓存与大文件，默认仅移入废纸篓"
+        case .memory: return "物理内存压力、占用构成与进程内存排行"
+        case .cpu: return "处理器负载趋势与高占用进程排查"
+        case .health: return "散热温度、实时网络吞吐、VPN / 代理与硬件健康"
+        case .startup: return "排查后台自启进程与卸载残余，必要系统项已锁定保护"
         }
     }
 
