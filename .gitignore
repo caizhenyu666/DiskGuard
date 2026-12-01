@@ -3,3 +3,10 @@
 dist/
 .DS_Store
 *.xcuserdata
+
+# Local AI / dev collaboration docs & tool state
+AGENTS.md
+docs/RELEASE_AND_UPDATE.md
+docs/superpowers/
+.codegraph/
+.cursor/
