@@ -259,6 +259,38 @@ struct SystemHealthView: View {
 
             metricRow(label: "macOS 版本", value: ProcessInfo.processInfo.operatingSystemVersionString)
             metricRow(label: "磁盘可用空间", value: "\(DiskByteFormatter.string(from: viewModel.volumeStats.importantAvailableBytes)) / \(DiskByteFormatter.string(from: viewModel.volumeStats.totalBytes))")
+
+            Divider()
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("防休眠与合盖状态")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Text(
+                        viewModel.lidSleepStatus.isSleepDisabled
+                            ? "已禁止休眠（合盖持续运行）"
+                            : (viewModel.keepAwakeState.isActive ? "已开启空闲防休眠" : "正常（合盖即休眠）")
+                    )
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(viewModel.isAnyKeepAwakeActive ? Color.orange : .primary)
+                }
+
+                Spacer()
+
+                if viewModel.isUpdatingLidSleep {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+
+                Button(viewModel.isAnyKeepAwakeActive ? "恢复休眠" : "一键不休眠") {
+                    viewModel.toggleKeepAwake()
+                }
+                .buttonStyle(.bordered)
+                .tint(viewModel.isAnyKeepAwakeActive ? .orange : nil)
+                .controlSize(.small)
+                .disabled(viewModel.isUpdatingLidSleep)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -332,6 +364,21 @@ struct SystemHealthView: View {
 
     private var advisoryItems: [AdviceItem] {
         var list: [AdviceItem] = []
+
+        if viewModel.lidSleepStatus.isSleepDisabled,
+           let battery = health.battery,
+           !battery.isPluggedIn,
+           battery.currentPercent <= 25 {
+            list.append(AdviceItem(
+                id: "lid-sleep-low-battery",
+                icon: "battery.25",
+                color: .orange,
+                title: "合盖不休眠开启中且剩余电量 \(battery.currentPercent)%",
+                detail: "未接电源时持续合盖运行会加速耗电；降至 15% 时将自动恢复休眠（可在菜单栏调整）",
+                actionTitle: "恢复休眠",
+                action: { viewModel.deactivateKeepAwake() }
+            ))
+        }
 
         if viewModel.volumeStats.importantAvailableBytes < 30_000_000_000 {
             list.append(AdviceItem(

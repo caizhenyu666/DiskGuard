@@ -94,6 +94,11 @@ struct FloatingMonitorView: View {
             Button("还原 DiskGuard 主窗口") {
                 onRestoreMainWindow()
             }
+            Button(viewModel.isAnyKeepAwakeActive ? "关闭防休眠（恢复合盖休眠）" : "开启防休眠（合盖不休眠）") {
+                viewModel.toggleKeepAwake()
+            }
+            .disabled(viewModel.isUpdatingLidSleep)
+            Divider()
             Picker("形态", selection: $viewModel.floatingHUDMode) {
                 ForEach(FloatingHUDMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)

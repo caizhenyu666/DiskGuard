@@ -32,30 +32,33 @@ public enum MenuBarLabelFormatter {
         cpuUsage: Double,
         downloadBytesPerSec: Double,
         diskAvailableBytes: Int64,
-        vpnShortBadge: String?
+        vpnShortBadge: String?,
+        isLidSleepDisabled: Bool = false
     ) -> String? {
-        guard showMetrics, !enabledMetrics.isEmpty else {
-            return nil
+        var parts: [String] = []
+        parts.reserveCapacity(enabledMetrics.count + (isLidSleepDisabled ? 1 : 0))
+
+        if isLidSleepDisabled {
+            parts.append("合盖")
         }
 
-        var parts: [String] = []
-        parts.reserveCapacity(enabledMetrics.count)
-
-        for metric in MenuBarMetric.allCases where enabledMetrics.contains(metric) {
-            switch metric {
-            case .memory:
-                let pct = Int((max(0, min(1, memoryRatio)) * 100).rounded())
-                parts.append("\(pct)%")
-            case .cpu:
-                let pct = Int((max(0, cpuUsage) * 100).rounded())
-                parts.append("\(pct)%")
-            case .network:
-                parts.append("↓\(NetworkSpeedFormatter.compact(bytesPerSec: downloadBytesPerSec))")
-            case .disk:
-                parts.append(compactDiskGB(diskAvailableBytes))
-            case .vpn:
-                if let vpnShortBadge, !vpnShortBadge.isEmpty {
-                    parts.append(vpnShortBadge)
+        if showMetrics, !enabledMetrics.isEmpty {
+            for metric in MenuBarMetric.allCases where enabledMetrics.contains(metric) {
+                switch metric {
+                case .memory:
+                    let pct = Int((max(0, min(1, memoryRatio)) * 100).rounded())
+                    parts.append("\(pct)%")
+                case .cpu:
+                    let pct = Int((max(0, cpuUsage) * 100).rounded())
+                    parts.append("\(pct)%")
+                case .network:
+                    parts.append("↓\(NetworkSpeedFormatter.compact(bytesPerSec: downloadBytesPerSec))")
+                case .disk:
+                    parts.append(compactDiskGB(diskAvailableBytes))
+                case .vpn:
+                    if let vpnShortBadge, !vpnShortBadge.isEmpty {
+                        parts.append(vpnShortBadge)
+                    }
                 }
             }
         }
@@ -112,7 +115,7 @@ public enum KeepAwakeMode: String, CaseIterable, Sendable, Identifiable, Codable
     }
 }
 
-public enum KeepAwakeDuration: String, CaseIterable, Sendable, Identifiable, Hashable {
+public enum KeepAwakeDuration: String, CaseIterable, Sendable, Identifiable, Codable, Hashable {
     case minutes30
     case hour1
     case hours2

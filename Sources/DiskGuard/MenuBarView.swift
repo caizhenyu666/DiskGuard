@@ -13,13 +13,14 @@ struct MenuBarLabelView: View {
             cpuUsage: viewModel.systemSnapshot.cpu.totalUsage,
             downloadBytesPerSec: viewModel.systemSnapshot.health.network.downloadBytesPerSec,
             diskAvailableBytes: viewModel.volumeStats.importantAvailableBytes,
-            vpnShortBadge: viewModel.systemSnapshot.health.vpn.shortBadgeText
+            vpnShortBadge: viewModel.systemSnapshot.health.vpn.shortBadgeText,
+            isLidSleepDisabled: viewModel.lidSleepStatus.isSleepDisabled
         )
     }
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: viewModel.keepAwakeState.isActive ? "cup.and.saucer.fill" : "externaldrive.badge.checkmark")
+            Image(systemName: viewModel.isAnyKeepAwakeActive ? "cup.and.saucer.fill" : "externaldrive.badge.checkmark")
             if let formattedMetrics {
                 Text(formattedMetrics)
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
@@ -76,10 +77,13 @@ struct MenuBarPopoverView: View {
                 floatingController?.restoreMainWindow()
             }
             AppDelegate.shared?.onWillTerminate = { [weak viewModel] in
-                viewModel?.deactivateKeepAwake()
+                viewModel?.deactivateKeepAwakeOnTermination()
             }
             AppDelegate.shared?.keepAliveInMenuBar = viewModel.showMenuBarExtra
             viewModel.startSystemMonitoring()
+            Task {
+                await viewModel.syncSystemLidSleepState()
+            }
         }
     }
 
@@ -165,24 +169,114 @@ struct MenuBarPopoverView: View {
     }
 
     private var keepAwakeSection: some View {
-        let isActive = viewModel.keepAwakeState.isActive
+        let isActive = viewModel.isAnyKeepAwakeActive
+        let lidDisabled = viewModel.lidSleepStatus.isSleepDisabled
+        let needsLidAuthHint = viewModel.keepAwakeState.isActive
+            && viewModel.keepAwakePreventLidSleep
+            && !lidDisabled
+            && !viewModel.isUpdatingLidSleep
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Image(systemName: isActive ? "cup.and.saucer.fill" : "cup.and.saucer")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(isActive ? Color.orange : .secondary)
 
                 Text("防休眠")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
 
-                Text(viewModel.keepAwakeState.remainingText())
+                Text(viewModel.keepAwakeStatusBadgeText)
                     .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(isActive ? Color.orange : .secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
                     .background((isActive ? Color.orange : Color.primary).opacity(isActive ? 0.14 : 0.06))
                     .clipShape(Capsule())
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if viewModel.isUpdatingLidSleep {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+
+                Toggle("", isOn: Binding(
+                    get: { viewModel.isAnyKeepAwakeActive },
+                    set: { enabled in
+                        if enabled {
+                            viewModel.activateKeepAwake(duration: viewModel.keepAwakeDefaultDuration)
+                        } else {
+                            viewModel.deactivateKeepAwake()
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .disabled(viewModel.isUpdatingLidSleep)
+            }
+
+            HStack(spacing: 5) {
+                ForEach([KeepAwakeDuration.minutes30, .hour1, .hours2, .indefinite]) { duration in
+                    let isCurrent = viewModel.keepAwakeState.isActive && viewModel.keepAwakeState.duration == duration
+                    let isDefault = !viewModel.keepAwakeState.isActive && viewModel.keepAwakeDefaultDuration == duration
+                    Button {
+                        if isCurrent {
+                            viewModel.deactivateKeepAwake()
+                        } else {
+                            viewModel.activateKeepAwake(duration: duration)
+                        }
+                    } label: {
+                        Text(duration.shortTitle)
+                            .font(.system(size: 10.5, weight: (isCurrent || isDefault) ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                isCurrent
+                                    ? Color.orange
+                                    : (isDefault ? Color.orange.opacity(0.12) : Color.primary.opacity(0.06))
+                            )
+                            .foregroundStyle(isCurrent ? .white : (isDefault ? Color.orange : .primary))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isUpdatingLidSleep)
+                }
+            }
+
+            HStack(spacing: 6) {
+                if needsLidAuthHint {
+                    Button {
+                        viewModel.authorizeAndEnableLidSleep()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "lock.open.laptopcomputer")
+                                .font(.system(size: 9.5))
+                            Text("授权合盖不休眠")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.14))
+                        .foregroundStyle(Color.orange)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Toggle(
+                        "合盖不休眠",
+                        isOn: Binding(
+                            get: { viewModel.keepAwakePreventLidSleep },
+                            set: { viewModel.setKeepAwakePreventLidSleep($0) }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .controlSize(.mini)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .disabled(viewModel.isUpdatingLidSleep)
+                }
 
                 Spacer()
 
@@ -197,50 +291,24 @@ struct MenuBarPopoverView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .controlSize(.mini)
-                .frame(width: 92)
+                .frame(width: 88)
             }
 
-            HStack(spacing: 5) {
-                ForEach([KeepAwakeDuration.minutes30, .hour1, .hours2, .indefinite]) { duration in
-                    let isCurrent = isActive && viewModel.keepAwakeState.duration == duration
-                    Button {
-                        if isCurrent {
-                            viewModel.deactivateKeepAwake()
-                        } else {
-                            viewModel.activateKeepAwake(duration: duration)
-                        }
-                    } label: {
-                        Text(duration.shortTitle)
-                            .font(.system(size: 10.5, weight: isCurrent ? .semibold : .regular))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 3.5)
-                            .background(isCurrent ? Color.orange : Color.primary.opacity(0.06))
-                            .foregroundStyle(isCurrent ? .white : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if isActive {
-                    Button {
-                        viewModel.deactivateKeepAwake()
-                    } label: {
-                        Text("关闭")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(Color.red.opacity(0.14))
-                            .foregroundStyle(.red)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
+            if let errorMessage = viewModel.lidSleepLastError {
+                Text(errorMessage)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
             }
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.04))
+        .padding(.vertical, 8)
+        .background(isActive ? Color.orange.opacity(0.07) : Color.primary.opacity(0.04))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isActive ? Color.orange.opacity(0.24) : Color.clear, lineWidth: 1)
+        )
     }
 
     private var vpnSummaryStrip: some View {

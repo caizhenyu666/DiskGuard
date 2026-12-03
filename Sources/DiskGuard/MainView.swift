@@ -272,6 +272,32 @@ struct MainView: View {
                 updateToolbarButton
 
                 Button {
+                    viewModel.toggleKeepAwake()
+                } label: {
+                    HStack(spacing: 4) {
+                        if viewModel.isUpdatingLidSleep {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: viewModel.isAnyKeepAwakeActive ? "cup.and.saucer.fill" : "cup.and.saucer")
+                                .font(.system(size: 12))
+                        }
+                        if viewModel.isAnyKeepAwakeActive {
+                            Text(viewModel.lidSleepStatus.isSleepDisabled ? "合盖不休眠" : "防休眠中")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(viewModel.isAnyKeepAwakeActive ? .orange : nil)
+                .disabled(viewModel.isUpdatingLidSleep)
+                .help(
+                    viewModel.isAnyKeepAwakeActive
+                        ? "防休眠已开启（\(viewModel.keepAwakeStatusBadgeText)），点击一键恢复休眠"
+                        : "一键开启防休眠（合盖也能继续运行后台任务 / Agent）"
+                )
+
+                Button {
                     viewModel.toggleFloatingHUDPin()
                 } label: {
                     Image(systemName: viewModel.floatingHUDAlwaysOn ? "pip.fill" : "pip.enter")
@@ -306,15 +332,29 @@ struct MainView: View {
                         }
                     }
                     .disabled(!viewModel.showMenuBarExtra || !viewModel.showMenuBarMetrics)
-                    Menu(viewModel.keepAwakeState.isActive ? "防休眠（\(viewModel.keepAwakeState.remainingText())）" : "防休眠（未开启）") {
+                    Menu(viewModel.isAnyKeepAwakeActive ? "防休眠（\(viewModel.keepAwakeStatusBadgeText)）" : "防休眠（未开启）") {
                         ForEach(KeepAwakeDuration.allCases) { duration in
                             Button(duration.displayName) {
                                 viewModel.activateKeepAwake(duration: duration)
                             }
                         }
-                        if viewModel.keepAwakeState.isActive {
+                        Divider()
+                        Toggle(
+                            "合盖不休眠（pmset）",
+                            isOn: Binding(
+                                get: { viewModel.keepAwakePreventLidSleep },
+                                set: { viewModel.setKeepAwakePreventLidSleep($0) }
+                            )
+                        )
+                        Toggle("低电量 (<15%) 自动恢复休眠", isOn: $viewModel.keepAwakeLowBatteryProtection)
+                        if viewModel.lidSleepStatus.isPasswordlessAuthorized {
+                            Button("撤销合盖免密授权…") {
+                                viewModel.revokeLidSleepAuthorization()
+                            }
+                        }
+                        if viewModel.isAnyKeepAwakeActive {
                             Divider()
-                            Button("关闭防休眠") {
+                            Button("关闭防休眠（恢复正常休眠）") {
                                 viewModel.deactivateKeepAwake()
                             }
                         }
@@ -357,7 +397,7 @@ struct MainView: View {
             floatingController?.restoreMainWindow()
         }
         AppDelegate.shared?.onWillTerminate = { [weak viewModel] in
-            viewModel?.deactivateKeepAwake()
+            viewModel?.deactivateKeepAwakeOnTermination()
         }
         AppDelegate.shared?.keepAliveInMenuBar = viewModel.showMenuBarExtra
         if viewModel.items.isEmpty && !viewModel.isScanning {

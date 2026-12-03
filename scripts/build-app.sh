@@ -199,7 +199,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>DiskGuard 需要访问系统事件以读取并管理传统「登录时打开」启动项，以及在修改全局后台守护进程时请求管理员授权。</string>
+    <string>DiskGuard 需要访问系统事件以读取并管理传统「登录时打开」启动项，以及在修改全局后台守护进程或合盖休眠策略时请求管理员授权。</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>

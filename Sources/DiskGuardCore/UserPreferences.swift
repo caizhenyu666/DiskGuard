@@ -27,6 +27,10 @@ public struct UserPreferences: Sendable {
         static let floatingHUDOriginY = "diskguard.floatingHUDOriginY"
         static let menuBarMetricsSelection = "diskguard.menuBarMetricsSelection"
         static let keepAwakeMode = "diskguard.keepAwakeMode"
+        static let keepAwakePreventLidSleep = "diskguard.keepAwakePreventLidSleep"
+        static let keepAwakeDefaultDuration = "diskguard.keepAwakeDefaultDuration"
+        static let keepAwakeLowBatteryProtection = "diskguard.keepAwakeLowBatteryProtection"
+        static let lidSleepPasswordlessAuthorized = "diskguard.lidSleepPasswordlessAuthorized"
     }
 
     private var defaults: UserDefaults {
@@ -241,6 +245,52 @@ public struct UserPreferences: Sendable {
         }
         nonmutating set {
             defaults.set(newValue.rawValue, forKey: Keys.keepAwakeMode)
+        }
+    }
+
+    public var keepAwakePreventLidSleep: Bool {
+        get {
+            if defaults.object(forKey: Keys.keepAwakePreventLidSleep) == nil {
+                return true
+            }
+            return defaults.bool(forKey: Keys.keepAwakePreventLidSleep)
+        }
+        nonmutating set {
+            defaults.set(newValue, forKey: Keys.keepAwakePreventLidSleep)
+        }
+    }
+
+    public var keepAwakeDefaultDuration: KeepAwakeDuration {
+        get {
+            guard let raw = defaults.string(forKey: Keys.keepAwakeDefaultDuration),
+                  let duration = KeepAwakeDuration(rawValue: raw) else {
+                return .indefinite
+            }
+            return duration
+        }
+        nonmutating set {
+            defaults.set(newValue.rawValue, forKey: Keys.keepAwakeDefaultDuration)
+        }
+    }
+
+    public var keepAwakeLowBatteryProtection: Bool {
+        get {
+            if defaults.object(forKey: Keys.keepAwakeLowBatteryProtection) == nil {
+                return true
+            }
+            return defaults.bool(forKey: Keys.keepAwakeLowBatteryProtection)
+        }
+        nonmutating set {
+            defaults.set(newValue, forKey: Keys.keepAwakeLowBatteryProtection)
+        }
+    }
+
+    public var lidSleepPasswordlessAuthorized: Bool {
+        get {
+            defaults.bool(forKey: Keys.lidSleepPasswordlessAuthorized)
+        }
+        nonmutating set {
+            defaults.set(newValue, forKey: Keys.lidSleepPasswordlessAuthorized)
         }
     }
 }

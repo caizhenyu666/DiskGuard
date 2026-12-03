@@ -329,7 +329,28 @@ public final class AppViewModel: ObservableObject {
             preferences.keepAwakeMode = keepAwakeMode
         }
     }
+    @Published public var keepAwakePreventLidSleep: Bool = true {
+        didSet {
+            guard !isInitializing, keepAwakePreventLidSleep != oldValue else { return }
+            preferences.keepAwakePreventLidSleep = keepAwakePreventLidSleep
+        }
+    }
+    @Published public var keepAwakeDefaultDuration: KeepAwakeDuration = .indefinite {
+        didSet {
+            guard !isInitializing, keepAwakeDefaultDuration != oldValue else { return }
+            preferences.keepAwakeDefaultDuration = keepAwakeDefaultDuration
+        }
+    }
+    @Published public var keepAwakeLowBatteryProtection: Bool = true {
+        didSet {
+            guard !isInitializing, keepAwakeLowBatteryProtection != oldValue else { return }
+            preferences.keepAwakeLowBatteryProtection = keepAwakeLowBatteryProtection
+        }
+    }
     @Published public var keepAwakeState: KeepAwakeState = .inactive
+    @Published public var lidSleepStatus: LidSleepStatus = .default
+    @Published public var isUpdatingLidSleep: Bool = false
+    @Published public var lidSleepLastError: String?
     @Published public var launchAtLogin: Bool = false
     @Published public var startupItems: [StartupItem] = []
     @Published public var isScanningStartup: Bool = false
@@ -369,6 +390,9 @@ public final class AppViewModel: ObservableObject {
     private let preferences: UserPreferences
     private let systemSampler: SystemMonitorSampler
     private let keepAwakeController = KeepAwakeController()
+    private let lidSleepController = LidSleepController()
+    private var lowBatteryGuardArmed = true
+    private var lidSleepTask: Task<Void, Never>?
     private var isInitializing = true
     private var scanTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -411,7 +435,15 @@ public final class AppViewModel: ObservableObject {
         self.menuBarMetrics = preferences.menuBarMetrics
         let savedKeepAwakeMode = preferences.keepAwakeMode
         self.keepAwakeMode = savedKeepAwakeMode
+        self.keepAwakePreventLidSleep = preferences.keepAwakePreventLidSleep
+        self.keepAwakeDefaultDuration = preferences.keepAwakeDefaultDuration
+        self.keepAwakeLowBatteryProtection = preferences.keepAwakeLowBatteryProtection
         self.keepAwakeState = KeepAwakeState(isActive: false, mode: savedKeepAwakeMode)
+        self.lidSleepStatus = LidSleepStatus(
+            isSleepDisabled: false,
+            isPasswordlessAuthorized: preferences.lidSleepPasswordlessAuthorized,
+            managedByDiskGuard: false
+        )
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         self.activeSection = MainSectionTab(rawValue: preferences.activeMainSectionRawValue) ?? .storage
         self.isInitializing = false
@@ -1394,13 +1426,45 @@ public final class AppViewModel: ObservableObject {
                     if refreshed != self.keepAwakeState {
                         self.keepAwakeState = refreshed
                         if !refreshed.isActive {
-                            self.appendLog(level: .info, message: "定时防休眠已到期，已恢复系统默认休眠策略。")
+                            if self.lidSleepStatus.isSleepDisabled && self.lidSleepStatus.managedByDiskGuard {
+                                self.applyLidSleepDisabled(
+                                    false,
+                                    allowInteractiveAuth: false,
+                                    reason: "定时防休眠已到期，已自动恢复空闲与合盖休眠。"
+                                )
+                            } else {
+                                self.appendLog(level: .info, message: "定时防休眠已到期，已恢复系统默认休眠策略。")
+                            }
                         }
                     }
                 }
 
                 await self.sampleSystemNow(includeProcesses: needProcesses)
                 if Task.isCancelled { return }
+
+                let currentBattery = self.systemSnapshot.health.battery
+                if !self.lowBatteryGuardArmed && KeepAwakeSafetyEvaluator.shouldArmLowBatteryGuard(battery: currentBattery) {
+                    self.lowBatteryGuardArmed = true
+                }
+                if KeepAwakeSafetyEvaluator.shouldAutoRestoreForLowBattery(
+                    isKeepAwakeActive: self.keepAwakeState.isActive,
+                    isLidSleepDisabled: self.lidSleepStatus.isSleepDisabled,
+                    lidManagedByDiskGuard: self.lidSleepStatus.managedByDiskGuard,
+                    protectionEnabled: self.keepAwakeLowBatteryProtection,
+                    lowBatteryGuardArmed: self.lowBatteryGuardArmed,
+                    battery: currentBattery
+                ) {
+                    let pct = currentBattery?.currentPercent ?? KeepAwakeSafetyEvaluator.defaultLowBatteryThresholdPercent
+                    self.deactivateKeepAwake(
+                        allowInteractiveAuth: false,
+                        reason: "电量降至 \(pct)% 且未接电源，已自动关闭防休眠并恢复合盖休眠以保护电池。"
+                    )
+                }
+
+                if (tickCount == 0 || tickCount % 15 == 0) && !self.isUpdatingLidSleep {
+                    await self.syncSystemLidSleepState()
+                    if Task.isCancelled { return }
+                }
 
                 if refreshDisk {
                     let stats = await DiskScanner.runOnIOQueue {
@@ -1476,22 +1540,93 @@ public final class AppViewModel: ObservableObject {
         menuBarMetrics = next
     }
 
-    public func activateKeepAwake(duration: KeepAwakeDuration) {
-        let state = keepAwakeController.activate(duration: duration, mode: keepAwakeMode, now: Date())
-        keepAwakeState = state
-        if state.isActive {
-            appendLog(level: .info, message: "已开启防休眠：\(keepAwakeMode.displayName)（\(duration.displayName)）。")
+    public var isAnyKeepAwakeActive: Bool {
+        keepAwakeState.isActive || lidSleepStatus.isSleepDisabled
+    }
+
+    public var keepAwakeStatusBadgeText: String {
+        if keepAwakeState.isActive && lidSleepStatus.isSleepDisabled {
+            return keepAwakeState.expiresAt == nil ? "含合盖 · 持续" : "含合盖 · \(keepAwakeState.remainingText())"
+        }
+        if keepAwakeState.isActive {
+            return keepAwakePreventLidSleep ? "仅空闲 · \(keepAwakeState.remainingText())" : keepAwakeState.remainingText()
+        }
+        if lidSleepStatus.isSleepDisabled {
+            return "系统已禁合盖休眠"
+        }
+        return "未开启"
+    }
+
+    public func toggleKeepAwake() {
+        if isAnyKeepAwakeActive {
+            deactivateKeepAwake()
         } else {
-            appendLog(level: .warning, message: "未能创建防休眠系统断言（IOKit IOPMAssertion）。")
+            activateKeepAwake(duration: keepAwakeDefaultDuration)
         }
     }
 
-    public func deactivateKeepAwake() {
-        let wasActive = keepAwakeState.isActive
+    public func activateKeepAwake(duration: KeepAwakeDuration) {
+        keepAwakeDefaultDuration = duration
+        lidSleepLastError = nil
+
+        let state = keepAwakeController.activate(duration: duration, mode: keepAwakeMode, now: Date())
+        keepAwakeState = state
+
+        let currentBattery = systemSnapshot.health.battery
+        lowBatteryGuardArmed = KeepAwakeSafetyEvaluator.shouldArmLowBatteryGuard(battery: currentBattery)
+        if !lowBatteryGuardArmed, let battery = currentBattery {
+            appendLog(
+                level: .warning,
+                message: "当前电量偏低（\(battery.currentPercent)%）且未接电源，已开启防休眠，请注意及时接通电源。"
+            )
+        }
+
+        if !state.isActive {
+            appendLog(level: .warning, message: "未能创建防休眠系统断言（IOKit IOPMAssertion）。")
+        }
+
+        if keepAwakePreventLidSleep {
+            if !lidSleepStatus.isSleepDisabled {
+                applyLidSleepDisabled(
+                    true,
+                    allowInteractiveAuth: true,
+                    reason: "已开启防休眠（含合盖不休眠 · \(keepAwakeMode.displayName) · \(duration.displayName)）。"
+                )
+            } else {
+                appendLog(
+                    level: .info,
+                    message: "已更新防休眠时长（含合盖不休眠 · \(keepAwakeMode.displayName) · \(duration.displayName)）。"
+                )
+            }
+        } else if state.isActive {
+            appendLog(level: .info, message: "已开启空闲防休眠：\(keepAwakeMode.displayName)（\(duration.displayName)）。")
+        }
+    }
+
+    public func deactivateKeepAwake(allowInteractiveAuth: Bool = true, reason: String? = nil) {
+        let wasIdleActive = keepAwakeState.isActive
+        let wasLidDisabled = lidSleepStatus.isSleepDisabled
+        lidSleepLastError = nil
+
         let next = keepAwakeController.deactivate()
         keepAwakeState = next
-        if wasActive {
-            appendLog(level: .info, message: "已关闭防休眠，恢复系统正常休眠。")
+
+        if wasLidDisabled {
+            applyLidSleepDisabled(
+                false,
+                allowInteractiveAuth: allowInteractiveAuth,
+                reason: reason ?? "已关闭防休眠，恢复系统空闲与合盖休眠。"
+            )
+        } else if wasIdleActive {
+            appendLog(level: .info, message: reason ?? "已关闭防休眠，恢复系统正常休眠。")
+        }
+    }
+
+    public func deactivateKeepAwakeOnTermination() {
+        _ = keepAwakeController.deactivate()
+        keepAwakeState = KeepAwakeState(isActive: false, mode: keepAwakeMode, duration: keepAwakeState.duration, expiresAt: nil)
+        if lidSleepStatus.isSleepDisabled && lidSleepStatus.managedByDiskGuard {
+            _ = lidSleepController.restoreSilentlyOnTermination()
         }
     }
 
@@ -1504,6 +1639,121 @@ public final class AppViewModel: ObservableObject {
             appendLog(level: .info, message: "已切换防休眠模式为「\(mode.displayName)」。")
         } else {
             keepAwakeState = KeepAwakeState(isActive: false, mode: mode, duration: keepAwakeState.duration, expiresAt: nil)
+        }
+    }
+
+    public func setKeepAwakePreventLidSleep(_ enabled: Bool) {
+        keepAwakePreventLidSleep = enabled
+        lidSleepLastError = nil
+        if enabled {
+            if keepAwakeState.isActive && !lidSleepStatus.isSleepDisabled {
+                applyLidSleepDisabled(true, allowInteractiveAuth: true)
+            }
+        } else {
+            if lidSleepStatus.isSleepDisabled && lidSleepStatus.managedByDiskGuard {
+                applyLidSleepDisabled(
+                    false,
+                    allowInteractiveAuth: true,
+                    reason: "已恢复合盖休眠，保留当前空闲防休眠。"
+                )
+            }
+        }
+    }
+
+    public func authorizeAndEnableLidSleep() {
+        keepAwakePreventLidSleep = true
+        lidSleepLastError = nil
+        if !keepAwakeState.isActive {
+            activateKeepAwake(duration: keepAwakeDefaultDuration)
+        } else {
+            applyLidSleepDisabled(true, allowInteractiveAuth: true)
+        }
+    }
+
+    public func revokeLidSleepAuthorization() {
+        guard !isUpdatingLidSleep else { return }
+        isUpdatingLidSleep = true
+        lidSleepLastError = nil
+
+        let controller = lidSleepController
+        lidSleepTask?.cancel()
+        lidSleepTask = Task { [weak self] in
+            let result = await DiskScanner.runOnIOQueue {
+                controller.revokePasswordlessAuthorization(restoreNormalSleep: true)
+            }
+            guard let self else { return }
+            self.isUpdatingLidSleep = false
+            self.lidSleepStatus = result.status
+            self.preferences.lidSleepPasswordlessAuthorized = result.status.isPasswordlessAuthorized
+            if result.succeeded {
+                self.appendLog(level: .info, message: "已撤销合盖不休眠免密授权，并恢复系统默认合盖休眠。")
+            } else if !result.userCancelled {
+                let msg = result.errorMessage ?? "撤销合盖免密授权失败。"
+                self.lidSleepLastError = msg
+                self.appendLog(level: .warning, message: msg)
+            }
+        }
+    }
+
+    public func syncSystemLidSleepState() async {
+        let controller = lidSleepController
+        let isDisabled = await DiskScanner.runOnIOQueue {
+            controller.readSystemSleepDisabled()
+        }
+        guard !isUpdatingLidSleep else { return }
+        let current = lidSleepStatus
+        let next = LidSleepStatus(
+            isSleepDisabled: isDisabled,
+            isPasswordlessAuthorized: current.isPasswordlessAuthorized,
+            managedByDiskGuard: isDisabled ? current.managedByDiskGuard : false
+        )
+        if next != current {
+            lidSleepStatus = next
+        }
+    }
+
+    private func applyLidSleepDisabled(
+        _ disabled: Bool,
+        allowInteractiveAuth: Bool,
+        reason: String? = nil
+    ) {
+        guard !isUpdatingLidSleep else { return }
+        isUpdatingLidSleep = true
+        lidSleepLastError = nil
+
+        let controller = lidSleepController
+        let wasManaged = lidSleepStatus.managedByDiskGuard
+        lidSleepTask?.cancel()
+        lidSleepTask = Task { [weak self] in
+            let result = await DiskScanner.runOnIOQueue {
+                controller.setLidSleepDisabled(
+                    disabled,
+                    allowInteractiveAuth: allowInteractiveAuth,
+                    previouslyManagedByDiskGuard: wasManaged
+                )
+            }
+            guard let self else { return }
+            self.isUpdatingLidSleep = false
+            self.lidSleepStatus = result.status
+            self.preferences.lidSleepPasswordlessAuthorized = result.status.isPasswordlessAuthorized
+
+            if result.succeeded {
+                self.lidSleepLastError = nil
+                if let reason {
+                    self.appendLog(level: .info, message: reason)
+                } else if disabled {
+                    let authNote = result.usedAdminPrompt ? "（已完成免密授权，后续支持一键切换）" : ""
+                    self.appendLog(level: .info, message: "已开启合盖不休眠\(authNote)。")
+                } else {
+                    self.appendLog(level: .info, message: "已恢复合盖休眠。")
+                }
+            } else {
+                let message = result.errorMessage ?? (disabled ? "启用合盖不休眠失败。" : "恢复合盖休眠失败。")
+                if !result.userCancelled {
+                    self.lidSleepLastError = message
+                }
+                self.appendLog(level: result.userCancelled ? .info : .warning, message: message)
+            }
         }
     }
 
