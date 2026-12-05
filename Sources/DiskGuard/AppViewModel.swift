@@ -1650,7 +1650,7 @@ public final class AppViewModel: ObservableObject {
                 applyLidSleepDisabled(true, allowInteractiveAuth: true)
             }
         } else {
-            if lidSleepStatus.isSleepDisabled && lidSleepStatus.managedByDiskGuard {
+            if lidSleepStatus.isSleepDisabled {
                 applyLidSleepDisabled(
                     false,
                     allowInteractiveAuth: true,

@@ -280,18 +280,26 @@ struct MenuBarPopoverView: View {
 
                 Spacer()
 
-                Picker("", selection: Binding(
-                    get: { viewModel.keepAwakeMode },
-                    set: { viewModel.setKeepAwakeMode($0) }
-                )) {
+                HStack(spacing: 2) {
                     ForEach(KeepAwakeMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
+                        let selected = viewModel.keepAwakeMode == mode
+                        Button {
+                            viewModel.setKeepAwakeMode(mode)
+                        } label: {
+                            Text(mode.displayName)
+                                .font(.system(size: 9.5, weight: selected ? .semibold : .regular))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(selected ? Color.primary.opacity(0.12) : Color.clear)
+                                .foregroundStyle(selected ? .primary : .secondary)
+                                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.mini)
-                .frame(width: 88)
+                .padding(2)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
 
             if let errorMessage = viewModel.lidSleepLastError {

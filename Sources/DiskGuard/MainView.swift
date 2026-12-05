@@ -7,6 +7,7 @@ struct MainView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var hoveredID: String?
     @State private var hoveredTab: MainSectionTab?
+    @State private var showingSettingsPopover = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -316,74 +317,21 @@ struct MainView: View {
                 .buttonStyle(.bordered)
                 .help("外观模式：\(viewModel.appearanceMode.displayName)（点击切换）")
 
-                Menu {
-                    Toggle("菜单栏常驻图标", isOn: $viewModel.showMenuBarExtra)
-                    Toggle("菜单栏显示实时数值", isOn: $viewModel.showMenuBarMetrics)
-                        .disabled(!viewModel.showMenuBarExtra)
-                    Menu("菜单栏显示指标") {
-                        ForEach(MenuBarMetric.allCases) { metric in
-                            Toggle(
-                                metric.displayName,
-                                isOn: Binding(
-                                    get: { viewModel.menuBarMetrics.contains(metric) },
-                                    set: { _ in viewModel.toggleMenuBarMetric(metric) }
-                                )
-                            )
-                        }
-                    }
-                    .disabled(!viewModel.showMenuBarExtra || !viewModel.showMenuBarMetrics)
-                    Menu(viewModel.isAnyKeepAwakeActive ? "防休眠（\(viewModel.keepAwakeStatusBadgeText)）" : "防休眠（未开启）") {
-                        ForEach(KeepAwakeDuration.allCases) { duration in
-                            Button(duration.displayName) {
-                                viewModel.activateKeepAwake(duration: duration)
-                            }
-                        }
-                        Divider()
-                        Toggle(
-                            "合盖不休眠（pmset）",
-                            isOn: Binding(
-                                get: { viewModel.keepAwakePreventLidSleep },
-                                set: { viewModel.setKeepAwakePreventLidSleep($0) }
-                            )
-                        )
-                        Toggle("低电量 (<15%) 自动恢复休眠", isOn: $viewModel.keepAwakeLowBatteryProtection)
-                        if viewModel.lidSleepStatus.isPasswordlessAuthorized {
-                            Button("撤销合盖免密授权…") {
-                                viewModel.revokeLidSleepAuthorization()
-                            }
-                        }
-                        if viewModel.isAnyKeepAwakeActive {
-                            Divider()
-                            Button("关闭防休眠（恢复正常休眠）") {
-                                viewModel.deactivateKeepAwake()
-                            }
-                        }
-                    }
-                    Divider()
-                    Picker("悬浮窗形态", selection: $viewModel.floatingHUDMode) {
-                        ForEach(FloatingHUDMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    Button("管理桌宠形象…") {
-                        viewModel.openPetManager()
-                    }
-                    Toggle("最小化时自动显示悬浮窗", isOn: $viewModel.floatingHUDOnMinimize)
-                    Divider()
-                    Toggle(
-                        "登录时自动启动",
-                        isOn: Binding(
-                            get: { viewModel.launchAtLogin },
-                            set: { viewModel.setLaunchAtLogin($0) }
-                        )
-                    )
+                Button {
+                    showingSettingsPopover.toggle()
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 12))
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .buttonStyle(.bordered)
+                .tint(showingSettingsPopover ? .accentColor : nil)
                 .help("常驻菜单栏与偏好设置")
+                .popover(isPresented: $showingSettingsPopover, arrowEdge: .bottom) {
+                    MainSettingsPopoverView(
+                        viewModel: viewModel,
+                        onClose: { showingSettingsPopover = false }
+                    )
+                }
             }
         }
     }
@@ -1285,4 +1233,246 @@ struct MainView: View {
 private struct CleanSheetPayload: Identifiable {
     let id = UUID()
     let items: [ScanItem]
+}
+
+private struct MainSettingsPopoverView: View {
+    @ObservedObject var viewModel: AppViewModel
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            keepAwakeSection
+
+            Divider()
+
+            menuBarSection
+
+            Divider()
+
+            floatingAndGeneralSection
+        }
+        .padding(14)
+        .frame(width: 316)
+        .onAppear {
+            Task {
+                await viewModel.syncSystemLidSleepState()
+            }
+        }
+    }
+
+    private var keepAwakeSection: some View {
+        let isActive = viewModel.isAnyKeepAwakeActive
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: isActive ? "cup.and.saucer.fill" : "cup.and.saucer")
+                    .font(.system(size: 12))
+                    .foregroundStyle(isActive ? Color.orange : .secondary)
+
+                Text("防休眠与合盖")
+                    .font(.system(size: 12, weight: .semibold))
+
+                Text(viewModel.keepAwakeStatusBadgeText)
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(isActive ? Color.orange : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background((isActive ? Color.orange : Color.primary).opacity(isActive ? 0.14 : 0.06))
+                    .clipShape(Capsule())
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if viewModel.isUpdatingLidSleep {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+
+                Toggle("", isOn: Binding(
+                    get: { viewModel.isAnyKeepAwakeActive },
+                    set: { enabled in
+                        if enabled {
+                            viewModel.activateKeepAwake(duration: viewModel.keepAwakeDefaultDuration)
+                        } else {
+                            viewModel.deactivateKeepAwake()
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .disabled(viewModel.isUpdatingLidSleep)
+            }
+
+            HStack(spacing: 4) {
+                ForEach(KeepAwakeDuration.allCases) { duration in
+                    let isCurrent = viewModel.keepAwakeState.isActive && viewModel.keepAwakeState.duration == duration
+                    let isDefault = !viewModel.keepAwakeState.isActive && viewModel.keepAwakeDefaultDuration == duration
+                    Button {
+                        if isCurrent {
+                            viewModel.deactivateKeepAwake()
+                        } else {
+                            viewModel.activateKeepAwake(duration: duration)
+                        }
+                    } label: {
+                        Text(duration.shortTitle)
+                            .font(.system(size: 10.5, weight: (isCurrent || isDefault) ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(
+                                isCurrent
+                                    ? Color.orange
+                                    : (isDefault ? Color.orange.opacity(0.12) : Color.primary.opacity(0.06))
+                            )
+                            .foregroundStyle(isCurrent ? .white : (isDefault ? Color.orange : .primary))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isUpdatingLidSleep)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(
+                    "合盖不休眠（pmset）",
+                    isOn: Binding(
+                        get: { viewModel.keepAwakePreventLidSleep },
+                        set: { viewModel.setKeepAwakePreventLidSleep($0) }
+                    )
+                )
+                .disabled(viewModel.isUpdatingLidSleep)
+
+                Toggle("低电量 (<15%) 自动恢复休眠", isOn: $viewModel.keepAwakeLowBatteryProtection)
+            }
+            .toggleStyle(.checkbox)
+            .font(.system(size: 11.5))
+
+            HStack(spacing: 8) {
+                Text("亮屏策略")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { viewModel.keepAwakeMode },
+                    set: { viewModel.setKeepAwakeMode($0) }
+                )) {
+                    ForEach(KeepAwakeMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 176)
+            }
+
+            if viewModel.lidSleepStatus.isPasswordlessAuthorized {
+                HStack {
+                    Text("已配置免密合盖切换")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("撤销免密授权…") {
+                        viewModel.revokeLidSleepAuthorization()
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 10.5))
+                    .disabled(viewModel.isUpdatingLidSleep)
+                }
+            }
+
+            if let errorMessage = viewModel.lidSleepLastError {
+                Text(errorMessage)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private var menuBarSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("菜单栏")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Toggle("菜单栏常驻图标", isOn: $viewModel.showMenuBarExtra)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 11.5))
+
+            Toggle("菜单栏显示实时数值", isOn: $viewModel.showMenuBarMetrics)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 11.5))
+                .disabled(!viewModel.showMenuBarExtra)
+
+            if viewModel.showMenuBarExtra && viewModel.showMenuBarMetrics {
+                HStack(spacing: 4) {
+                    ForEach(MenuBarMetric.allCases) { metric in
+                        let enabled = viewModel.menuBarMetrics.contains(metric)
+                        Button {
+                            viewModel.toggleMenuBarMetric(metric)
+                        } label: {
+                            Text(metric.displayName)
+                                .font(.system(size: 10, weight: enabled ? .semibold : .regular))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3.5)
+                                .frame(maxWidth: .infinity)
+                                .background(enabled ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                .foregroundStyle(enabled ? Color.accentColor : .secondary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var floatingAndGeneralSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("悬浮窗与通用")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                Text("悬浮窗形态")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: $viewModel.floatingHUDMode) {
+                    ForEach(FloatingHUDMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 176)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("最小化时自动显示悬浮窗", isOn: $viewModel.floatingHUDOnMinimize)
+                Toggle(
+                    "登录时自动启动",
+                    isOn: Binding(
+                        get: { viewModel.launchAtLogin },
+                        set: { viewModel.setLaunchAtLogin($0) }
+                    )
+                )
+            }
+            .toggleStyle(.checkbox)
+            .font(.system(size: 11.5))
+
+            HStack {
+                Button("管理桌宠形象…") {
+                    onClose()
+                    viewModel.openPetManager()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+            }
+        }
+    }
 }
